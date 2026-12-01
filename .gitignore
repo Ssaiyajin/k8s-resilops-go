@@ -8,6 +8,13 @@
 *.so
 *.dylib
 
+# Build output
+/bin/
+
+# Editor and OS files
+.vscode/
+.DS_Store
+
 # Test binary, built with `go test -c`
 *.test
 
