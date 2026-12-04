@@ -37,7 +37,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	stateNamespace := os.Getenv("RESILOPS_NAMESPACE")
+	if stateNamespace == "" {
+		stateNamespace = "resilops-system"
+	}
+
 	reconciler := controller.NewPodReconciler(mgr.GetClient(), cfg, resilops.DryRunFromEnv())
+	// The state is read straight from the API server, because the cached client
+	// would need permission to list and watch ConfigMaps in every namespace.
+	reconciler.Store = &controller.ConfigMapStore{
+		Reader:    mgr.GetAPIReader(),
+		Writer:    mgr.GetClient(),
+		Namespace: stateNamespace,
+		Name:      "resilops-state",
+		Cooldown:  cfg.Cooldown,
+	}
+
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		log.Error(err, "could not set up the pod controller")
 		os.Exit(1)

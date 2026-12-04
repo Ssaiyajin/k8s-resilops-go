@@ -19,7 +19,12 @@ type PodReconciler struct {
 	Config resilops.Config
 	DryRun bool
 
+	// Store keeps the cooldown across restarts. It is optional: without it
+	// the cooldown only lives in memory.
+	Store StateStore
+
 	mu         sync.Mutex
+	loaded     bool
 	lastAction map[string]time.Time // owner UID -> time of the last delete
 }
 
@@ -36,8 +41,55 @@ func (r *PodReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).For(&corev1.Pod{}).Complete(r)
 }
 
+// restoreState loads the saved cooldown once, on the first reconcile.
+func (r *PodReconciler) restoreState(ctx context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.loaded {
+		return
+	}
+	r.loaded = true
+	if r.Store == nil {
+		return
+	}
+
+	log := ctrl.LoggerFrom(ctx)
+	saved, err := r.Store.Load(ctx, time.Now())
+	if err != nil {
+		log.Error(err, "could not load cooldown state, starting empty")
+		return
+	}
+	for uid, t := range saved {
+		r.lastAction[uid] = t
+	}
+	log.Info("restored cooldown state", "owners", len(saved))
+}
+
+// recordDelete remembers that an owner's pod was just deleted and saves the
+// cooldown map. A failed save is logged but does not fail the reconcile.
+func (r *PodReconciler) recordDelete(ctx context.Context, uid string, now time.Time) {
+	r.mu.Lock()
+	r.lastAction[uid] = now
+	r.lastAction = resilops.PruneState(r.lastAction, now, r.Config.Cooldown)
+	snapshot := make(map[string]time.Time, len(r.lastAction))
+	for k, v := range r.lastAction {
+		snapshot[k] = v
+	}
+	r.mu.Unlock()
+
+	if r.Store == nil {
+		return
+	}
+	if err := r.Store.Save(ctx, snapshot); err != nil {
+		ctrl.LoggerFrom(ctx).Error(err, "could not save cooldown state")
+	}
+}
+
 func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
+
+	r.restoreState(ctx)
 
 	var pod corev1.Pod
 	if err := r.Get(ctx, req.NamespacedName, &pod); err != nil {
@@ -73,10 +125,7 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		}
 
 		// Decide only returns delete when the pod has an owner.
-		uid := string(pod.OwnerReferences[0].UID)
-		r.mu.Lock()
-		r.lastAction[uid] = time.Now()
-		r.mu.Unlock()
+		r.recordDelete(ctx, string(pod.OwnerReferences[0].UID), time.Now())
 
 		log.Info("deleted pod",
 			"pod", req.NamespacedName, "container", d.Container, "restarts", d.Restarts)
