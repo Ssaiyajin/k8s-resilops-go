@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: resilops
+  namespace: resilops-system
+  labels:
+    app: resilops
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: resilops
+  template:
+    metadata:
+      labels:
+        app: resilops
+    spec:
+      serviceAccountName: resilops
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: controller
+          image: ghcr.io/ssaiyajin/k8s-resilops-go:latest
+          env:
+            - name: RESILOPS_NAMESPACE
+              value: resilops-system
+            - name: RESILOPS_DRY_RUN
+              value: "true"
+          ports:
+            - name: metrics
+              containerPort: 8000
+            - name: health
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
