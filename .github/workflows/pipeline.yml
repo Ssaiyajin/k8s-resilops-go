@@ -58,7 +58,7 @@ jobs:
           tags: ghcr.io/ssaiyajin/k8s-resilops-go:ci
 
       - name: trivy scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ghcr.io/ssaiyajin/k8s-resilops-go:ci
           severity: CRITICAL,HIGH
