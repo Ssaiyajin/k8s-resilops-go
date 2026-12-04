@@ -103,15 +103,18 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 
 	switch d.Action {
 	case resilops.ActionReport:
+		podActions.WithLabelValues("report").Inc()
 		log.Info("pod is stuck, leaving it alone",
 			"pod", req.NamespacedName, "container", d.Container, "reason", d.Reason)
 
 	case resilops.ActionSkip:
+		podActions.WithLabelValues("skip").Inc()
 		log.Info("skipping crash-looping pod",
 			"pod", req.NamespacedName, "container", d.Container, "restarts", d.Restarts, "reason", d.Reason)
 
 	case resilops.ActionDelete:
 		if r.DryRun {
+			podActions.WithLabelValues("delete_dry_run").Inc()
 			log.Info("dry run: would delete pod",
 				"pod", req.NamespacedName, "container", d.Container, "restarts", d.Restarts)
 			return ctrl.Result{}, nil
@@ -126,6 +129,7 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 
 		// Decide only returns delete when the pod has an owner.
 		r.recordDelete(ctx, string(pod.OwnerReferences[0].UID), time.Now())
+		podActions.WithLabelValues("delete").Inc()
 
 		log.Info("deleted pod",
 			"pod", req.NamespacedName, "container", d.Container, "restarts", d.Restarts)
