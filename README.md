@@ -48,7 +48,7 @@ kubectl -n resilops-system set image deployment/resilops controller=resilops:dev
 kubectl -n resilops-system logs deployment/resilops -f
 ```
 
-The manifests in `deploy/` create the namespace, a service account, and RBAC. The controller can get, list, watch and delete pods cluster-wide, and can read and write ConfigMaps only in its own namespace. It runs as a single replica because there is no leader election yet, so two replicas would both delete pods.
+The manifests in `deploy/` create the namespace, a service account, and RBAC. The controller can get, list, watch and delete pods cluster-wide, and can read and write ConfigMaps only in its own namespace. Leader election is on, so only one replica acts at a time. Set `RESILOPS_LEADER_ELECT` to `false` to turn it off for local runs.
 
 To let it delete for real, set `RESILOPS_DRY_RUN` to `"false"` in `deploy/20-deployment.yaml`.
 

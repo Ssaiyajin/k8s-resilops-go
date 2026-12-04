@@ -28,18 +28,22 @@ func main() {
 		metricsPort = "8000"
 	}
 
+	stateNamespace := os.Getenv("RESILOPS_NAMESPACE")
+	if stateNamespace == "" {
+		stateNamespace = "resilops-system"
+	}
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Metrics:                metricsserver.Options{BindAddress: ":" + metricsPort},
-		HealthProbeBindAddress: ":8080",
+		Metrics:                       metricsserver.Options{BindAddress: ":" + metricsPort},
+		HealthProbeBindAddress:        ":8080",
+		LeaderElection:                os.Getenv("RESILOPS_LEADER_ELECT") != "false",
+		LeaderElectionID:              "resilops-leader",
+		LeaderElectionNamespace:       stateNamespace,
+		LeaderElectionReleaseOnCancel: true,
 	})
 	if err != nil {
 		log.Error(err, "could not create the manager")
 		os.Exit(1)
-	}
-
-	stateNamespace := os.Getenv("RESILOPS_NAMESPACE")
-	if stateNamespace == "" {
-		stateNamespace = "resilops-system"
 	}
 
 	reconciler := controller.NewPodReconciler(mgr.GetClient(), cfg, resilops.DryRunFromEnv())
