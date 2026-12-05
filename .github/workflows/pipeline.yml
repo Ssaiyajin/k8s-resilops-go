@@ -36,6 +36,12 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+
+      - name: dashboard JSON
+        run: python -m json.tool dashboards/grafana-dashboard.json > /dev/null
+
       - name: go test
         run: go test -race -cover ./...
 
@@ -44,7 +50,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
 
@@ -65,8 +70,35 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
 
+      - name: scan Prometheus image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: scan Grafana image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+
+  publish:
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
       - name: log in to ghcr
-        if: github.ref == 'refs/heads/main'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -74,7 +106,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: push image
-        if: github.ref == 'refs/heads/main'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -102,10 +133,20 @@ jobs:
 
       - name: deploy
         run: |
-          sed -i 's#image: ghcr.io/ssaiyajin/k8s-resilops-go:latest#image: resilops:ci\n          imagePullPolicy: IfNotPresent#' deploy/20-deployment.yaml
-          kubectl apply -f deploy/
+          sed -i 's#image: ghcr.io/ssaiyajin/k8s-resilops-go:latest#image: resilops:ci#' deploy/20-deployment.yaml
+          sed -i 's#imagePullPolicy: Always#imagePullPolicy: IfNotPresent#' deploy/20-deployment.yaml
+          kubectl apply -f deploy/00-namespace.yaml
+          grafana_password=$(openssl rand -hex 32)
+          echo "::add-mask::$grafana_password"
+          echo "RESILOPS_GRAFANA_PASSWORD=$grafana_password" >> "$GITHUB_ENV"
+          kubectl -n resilops-monitoring create secret generic grafana-admin \
+            --from-literal=password="$grafana_password"
+          kubectl kustomize . >/dev/null
+          kubectl apply -k .
           kubectl -n resilops-system set env deployment/resilops RESILOPS_DRY_RUN=false RESILOPS_RESTART_THRESHOLD=1
           kubectl -n resilops-system rollout status deployment/resilops --timeout=120s
+          kubectl -n resilops-monitoring rollout status deployment/prometheus --timeout=180s
+          kubectl -n resilops-monitoring rollout status deployment/grafana --timeout=180s
 
       - name: leader election and endpoints
         run: |
@@ -174,9 +215,35 @@ jobs:
           }
           kubectl -n resilops-system logs deployment/resilops | grep -q "restored controller state"
 
+      - name: verify monitoring scrape and dashboard
+        run: |
+          kubectl -n resilops-monitoring port-forward service/prometheus 19090:9090 >/tmp/prometheus-port-forward.log 2>&1 &
+          kubectl -n resilops-monitoring port-forward service/grafana 13000:3000 >/tmp/grafana-port-forward.log 2>&1 &
+
+          scraped=0
+          for i in $(seq 1 60); do
+            response=$(curl -fsSG http://127.0.0.1:19090/api/v1/query \
+              --data-urlencode 'query=max(up{job="resilops-controller"})' || true)
+            if echo "$response" | jq -e '.data.result[0].value[1] == "1"' >/dev/null 2>&1; then
+              scraped=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$scraped" -ne 1 ]; then
+            echo "Prometheus did not report the controller target as up"
+            exit 1
+          fi
+
+          curl --retry 30 --retry-connrefused --retry-delay 2 --max-time 4 \
+            -fsS -u "resilops-admin:${RESILOPS_GRAFANA_PASSWORD}" \
+            'http://127.0.0.1:13000/api/search?query=resilops' \
+            | jq -e 'any(.[]; .uid == "resilops")'
+
       - name: logs on failure
         if: failure()
         run: |
           kubectl get pods -A
           kubectl -n resilops-system describe deployment resilops
           kubectl -n resilops-system logs deployment/resilops || true
+          kubectl -n resilops-monitoring get all

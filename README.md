@@ -1,29 +1,43 @@
-# k8s-resilops-go
+# ResilOps for Kubernetes (Go)
 
-ResilOps is a Kubernetes self-healing controller implemented in Go. It watches opted-in pods, tracks observed restart-count increases, and triggers a normal Deployment rollout when repeated crash loops cross a configurable threshold. It does not delete individual pods.
+ResilOps is a Kubernetes controller that observes opted-in workloads, reports persistent image and configuration failures, and triggers a normal Deployment rollout after repeated crash-loop restarts. It does not delete individual pods.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    pod[Opted-in Pod] -->|watch and inspect status| controller[ResilOps controller]
+    controller -->|validate owner and patch pod template| deployment[Deployment API]
+    controller <-->|cooldowns and restart observations| state[resilops-state ConfigMap]
+    controller -->|Warning Events| events[Kubernetes Events]
+    controller -->|:8000/metrics| metrics[resilops-metrics Service]
+    prometheus[Prometheus] -->|scrape| metrics
+    grafana[Grafana dashboard] -->|query| prometheus
+    controller -->|leader election| lease[resilops-leader Lease]
+```
+
+The controller watches only configured namespaces. Kubernetes RBAC grants workload permissions within each watched namespace and state/leader-election permissions in `resilops-system`; it does not use cluster-wide write access.
 
 ## Recovery behavior
 
-The controller considers a pod only when all of the following hold:
+A recovery action requires all of the following:
 
-- Its namespace is in `RESILOPS_TARGET_NAMESPACES` (default: `default`) and not in `RESILOPS_IGNORED_NAMESPACES`.
-- The pod template has `resilops.io/enabled: "true"`.
+- The pod is in `RESILOPS_TARGET_NAMESPACES` (default: `default`) and not in `RESILOPS_IGNORED_NAMESPACES`.
+- The pod template is opted in with `resilops.io/enabled: "true"`.
 - A container is waiting with reason `CrashLoopBackOff`.
-- At least five restart-count increases have been observed within the last ten minutes (both values are configurable).
-- The pod is owned by a current ReplicaSet, which in turn is owned by a current Deployment.
-- The Deployment template also has `resilops.io/enabled: "true"`.
-- The Deployment is not in its five-minute cooldown.
-- The pod is not terminating.
+- At least five restart-count increases have been observed within ten minutes. The threshold and observation window are configurable.
+- The pod belongs to a current ReplicaSet controlled by a current Deployment whose pod template is also opted in.
+- The Deployment is not in its cooldown period, and the pod is not terminating.
 
-The controller patches `resilops.io/restarted-at` on the Deployment's pod template. Kubernetes then performs the rollout using the Deployment's normal strategy. Image and configuration failures (`ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, and `CreateContainerConfigError`) are reported with a Warning Event and are never restarted.
+The controller patches `resilops.io/restarted-at` on the Deployment's pod template. Kubernetes carries out the rollout using the Deployment's configured strategy. Image and configuration failures (`ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, and `CreateContainerConfigError`) produce a Warning Event and are not restarted.
 
-Restart counts are cumulative, so the first observation of each pod/container is a baseline. Only subsequent increases count toward the rolling window. If the controller misses an event, Kubernetes does not provide timestamps for individual restarts; the observation window is therefore best-effort. Restart observations and Deployment cooldowns are persisted in the `resilops-state` ConfigMap, including across controller restarts. A failed initial state read blocks recovery actions and is retried on the next pod event.
+The first observed restart count for each pod/container is a baseline; only later increases count. Kubernetes does not retain timestamps for individual restarts, so the rolling observation window is best-effort if the controller misses an event. Restart observations and cooldowns are persisted in the `resilops-state` ConfigMap across controller restarts. A failed initial state read blocks recovery actions and is retried on a later pod event.
 
-Dry-run logs a would-be rollout without patching the Deployment, recording a cooldown, or emitting a restart Event. The shipped Deployment manifest enables dry-run by default; set `RESILOPS_DRY_RUN` to `"false"` to activate recovery.
+The shipped controller Deployment enables dry-run. In dry-run mode, the controller logs a proposed rollout but does not patch the Deployment, record a cooldown, or emit a restart Event.
 
 ## Opt in a workload
 
-Set the annotation on the Deployment's pod template (not only on the Deployment object):
+Add the annotation to the Deployment's pod template:
 
 ```yaml
 spec:
@@ -33,57 +47,102 @@ spec:
         resilops.io/enabled: "true"
 ```
 
-The [crasher example](examples/crasher.yaml) is opted in and exits repeatedly. The [bad-image example](examples/bad-image.yaml) demonstrates a stuck pod that should be reported but not rolled out. These examples intentionally create unhealthy workloads; use a development cluster.
+The [crasher example](examples/crasher.yaml) repeatedly exits. The [bad-image example](examples/bad-image.yaml) demonstrates a stuck pod that should be reported but not rolled out. These examples intentionally create unhealthy workloads; use a development cluster.
 
 ## Configuration
 
 Configuration is supplied through environment variables:
 
-| Variable | Default | Description |
+| Variable | Application default | Description |
 | --- | --- | --- |
-| `RESILOPS_TARGET_NAMESPACES` | `default` | Comma-separated namespaces to watch and evaluate. |
-| `RESILOPS_IGNORED_NAMESPACES` | `kube-system,local-path-storage` | Comma-separated namespaces always skipped. |
-| `RESILOPS_RESTART_THRESHOLD` | `5` | Observed restart-count increases required for recovery. |
-| `RESILOPS_RESTART_WINDOW_SECONDS` | `600` | Rolling window for observed restart increases. |
-| `RESILOPS_COOLDOWN_SECONDS` | `300` | Minimum time between rollouts of the same Deployment. |
-| `RESILOPS_DRY_RUN` | `false` | Log would-be rollouts instead of changing Deployments. |
-| `RESILOPS_NAMESPACE` | `resilops-system` | Namespace containing the state ConfigMap and leader-election Lease. |
-| `RESILOPS_METRICS_PORT` | `8000` | Prometheus metrics port. |
+| `RESILOPS_TARGET_NAMESPACES` | `default` | Comma-separated namespaces to watch. |
+| `RESILOPS_IGNORED_NAMESPACES` | `kube-system,local-path-storage` | Namespaces that are always skipped. |
+| `RESILOPS_RESTART_THRESHOLD` | `5` | Observed restart-count increases needed for recovery. |
+| `RESILOPS_RESTART_WINDOW_SECONDS` | `600` | Rolling observation window for restart increases. |
+| `RESILOPS_COOLDOWN_SECONDS` | `300` | Minimum time between rollouts of one Deployment. |
+| `RESILOPS_DRY_RUN` | `false` | Log proposed rollouts without changing Deployments. |
+| `RESILOPS_NAMESPACE` | `resilops-system` | Namespace for the state ConfigMap and leader-election Lease. |
+| `RESILOPS_METRICS_PORT` | `8000` | Prometheus metrics listener port. |
 | `RESILOPS_LEADER_ELECT` | `true` | Set to `false` only for isolated local development. |
 
-Threshold and duration values must be positive integers. At least one target namespace must be configured.
+The deployment manifest overrides `RESILOPS_DRY_RUN` to `true`. Thresholds and durations must be positive integers, and at least one target namespace must be configured.
 
-The cache watches only configured target namespaces. RBAC is namespace-scoped: `deploy/10-rbac.yaml` grants access to the default workload namespace and state in `resilops-system`. For each additional target namespace, create an equivalent `resilops-workloads` Role and RoleBinding in that namespace, binding to the `resilops` ServiceAccount in `resilops-system`. The workload Role needs Pod `get/list/watch`, ReplicaSet `get`, Deployment `get/patch`, and Event `create/patch`. Do not replace these namespace-scoped grants with cluster-wide Deployment write access.
+The included RBAC covers workloads in `default` and controller state in `resilops-system`. For each additional target namespace, create an equivalent `resilops-workloads` Role and RoleBinding in that namespace, bound to the `resilops` ServiceAccount in `resilops-system`. Grant only Pod `get/list/watch`, ReplicaSet `get`, Deployment `get/patch`, and Event `create/patch` permissions there. Do not replace these namespace-scoped grants with cluster-wide Deployment write access.
 
-## Metrics and Events
+## Metrics and dashboard
 
-Metrics are exposed at `:8000/metrics`; health is exposed at `:8080/healthz`.
+Metrics are exposed on port `8000` at `/metrics`. Liveness and readiness are exposed on port `8080` at `/healthz` and `/readyz`.
 
 | Metric | Type | Meaning |
 | --- | --- | --- |
-| `resilops_deployments_restarted_total{namespace}` | counter | Deployment rollout restarts triggered. |
+| `resilops_deployments_restarted_total{namespace}` | counter | Deployment rollouts triggered by the controller. |
 | `resilops_rule_evaluations_total{result}` | counter | Evaluations by outcome: ignore, skip, report, error, cooldown, dry_run, restart, or state_error. |
 | `resilops_errors_total{operation}` | counter | Failed state load/save, owner resolution, or rollout operations. |
-| `resilops_pods_stuck_reported_total{reason}` | counter | Pods reported as stuck, once per pod while the controller is running. |
+| `resilops_pods_stuck_reported_total{reason}` | counter | Pods reported with an image or configuration failure. |
 | `resilops_cooldown_owners` | gauge | Deployment cooldowns currently active. |
 
-The Grafana dashboard JSON is at [dashboards/grafana-dashboard.json](dashboards/grafana-dashboard.json). Kubernetes Warning Events use reasons `PodStuck` and `DeploymentRestarted`.
+The dashboard source is [grafana-dashboard.json](dashboards/grafana-dashboard.json). The root Kustomize configuration generates a ConfigMap from this file, so edits to the dashboard are reflected on the next deployment.
+
+## Install
+
+The supplied Kustomize configuration deploys the controller, Prometheus, and Grafana. Grafana's admin password must be created separately; no default credential is stored in this repository.
+
+```sh
+kubectl apply -f deploy/00-namespace.yaml
+kubectl -n resilops-monitoring create secret generic grafana-admin \
+  --from-literal=password="$(openssl rand -hex 32)" \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -k .
+```
+
+Grafana and Prometheus are internal `ClusterIP` services. Access Grafana locally with:
+
+```sh
+kubectl -n resilops-monitoring port-forward service/grafana 3000:3000
+```
+
+Sign in as `resilops-admin`. Retrieve the generated password from the Kubernetes Secret using an appropriately authorized account; Kubernetes Secrets are base64-encoded, not encrypted by default. Configure encryption at rest and restrict Secret access in production.
+
+To enable recovery after reviewing the policy and permissions:
+
+```sh
+kubectl -n resilops-system set env deployment/resilops RESILOPS_DRY_RUN=false
+```
+
+Prometheus data and Grafana state use `emptyDir` volumes and are lost when their pods are replaced. The manifests are intended as a self-contained starting point; production deployments should use durable storage, set an appropriate retention policy, and manage image updates and credentials through the cluster's release process.
+
+## Security
+
+- The dedicated `resilops-system` and `resilops-monitoring` namespaces enforce the Kubernetes `restricted` Pod Security Standard.
+- Workloads run as non-root with a runtime-default seccomp profile, read-only root filesystem, no privilege escalation, and all Linux capabilities dropped.
+- The controller ServiceAccount is limited to namespace-scoped workload access plus state and leader-election access in `resilops-system`. Prometheus and Grafana do not mount ServiceAccount tokens.
+- NetworkPolicies restrict controller metrics ingress to Prometheus and Prometheus UI ingress to Grafana. Health probes remain reachable. NetworkPolicies require a CNI that enforces them.
+- Grafana requires a separately managed admin Secret, disables anonymous access and sign-up, and is not exposed through an Ingress or LoadBalancer. Do not expose it without TLS and an appropriate authentication layer.
+- Prometheus and Grafana images are pinned by version and digest. The sample controller manifest uses the `latest` tag for convenient installation; production releases should replace it with an immutable image digest.
+- CI runs `govulncheck`, Go tests and vet, and Trivy scans for the controller and monitoring images.
+
+These controls reduce common deployment risks but are not a substitute for reviewing the manifests against the security requirements of a specific cluster.
 
 ## Run locally with kind
 
-You need Docker, [kind](https://kind.sigs.k8s.io/), and kubectl.
+You need Docker, [kind](https://kind.sigs.k8s.io/), kubectl, and OpenSSL.
 
 ```sh
 kind create cluster --name resilops
 docker build -t resilops:dev .
 kind load docker-image resilops:dev --name resilops
-kubectl apply -f deploy/
+kubectl apply -f deploy/00-namespace.yaml
+kubectl -n resilops-monitoring create secret generic grafana-admin \
+  --from-literal=password="$(openssl rand -hex 32)" \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -k .
 kubectl -n resilops-system set image deployment/resilops controller=resilops:dev
-kubectl -n resilops-system patch deployment resilops --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
+kubectl -n resilops-system patch deployment resilops --type=json \
+  -p='[{"op":"replace","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
 kubectl -n resilops-system rollout status deployment/resilops
 ```
 
-To test recovery, disable dry-run and apply the example workloads:
+To test recovery:
 
 ```sh
 kubectl -n resilops-system set env deployment/resilops RESILOPS_DRY_RUN=false
@@ -94,14 +153,13 @@ kubectl get events -A --field-selector reason=DeploymentRestarted
 kubectl get events -A --field-selector reason=PodStuck
 ```
 
-The crash-looping workload must first establish its baseline and then observe the configured number of additional restarts within the window. Verify the rollout by checking the Deployment's `resilops.io/restarted-at` pod-template annotation. Check cooldown persistence by confirming `resilops-state` contains the Deployment cooldown before restarting the controller, then restart the controller and verify a second qualifying pod for the same Deployment does not trigger a rollout before cooldown expiry.
+The crash-looping workload must first establish its baseline and then observe the configured number of additional restarts within the window. Verify a rollout by checking the Deployment's `resilops.io/restarted-at` pod-template annotation. To verify persistence, confirm `resilops-state` contains the Deployment cooldown, restart the controller, and confirm a second qualifying pod for the same Deployment does not trigger a rollout before cooldown expiry.
 
-Clean up with:
+On a dedicated local kind cluster, remove the examples and then delete the cluster:
 
 ```sh
 kubectl delete -f examples/crasher.yaml --ignore-not-found
 kubectl delete -f examples/bad-image.yaml --ignore-not-found
-kubectl delete -f deploy/
 kind delete cluster --name resilops
 ```
 
@@ -111,6 +169,8 @@ kind delete cluster --name resilops
 go test ./...
 go test -race ./...
 go vet ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+kubectl kustomize .
 ```
 
-The Go implementation includes unit tests for policy decisions, rolling restart observations, ConfigMap migration/update behavior, Deployment ownership validation, dry-run, cooldown, and state restoration. The GitHub Actions smoke workflow exercises the controller on kind.
+Unit tests cover policy decisions, rolling restart observations, ConfigMap migration and update behavior, Deployment ownership validation, dry-run, cooldown, and state restoration. The GitHub Actions kind workflow exercises recovery, cooldown persistence, Prometheus scraping, and Grafana dashboard provisioning.

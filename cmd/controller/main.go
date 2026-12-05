@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -78,6 +79,15 @@ func main() {
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		log.Error(err, "could not add the health check")
+		os.Exit(1)
+	}
+	if err := mgr.AddReadyzCheck("cache", func(request *http.Request) error {
+		if !mgr.GetCache().WaitForCacheSync(request.Context()) {
+			return fmt.Errorf("controller cache has not synchronized")
+		}
+		return nil
+	}); err != nil {
+		log.Error(err, "could not add the readiness check")
 		os.Exit(1)
 	}
 
