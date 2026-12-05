@@ -1,0 +1,10 @@
+diff --git a/pkg/services/authz/zanzana/logger/logger.go b/pkg/services/authz/zanzana/logger/logger.go
+--- a/pkg/services/authz/zanzana/logger/logger.go
++++ b/pkg/services/authz/zanzana/logger/logger.go
+@@ -43,1 +43,6 @@
++// Level reports the minimum enabled log level for this logger.
++func (l *ZanzanaLogger) Level() zapcore.Level {
++	return zapcore.InfoLevel
++}
++
+ // With implements logger.Logger.

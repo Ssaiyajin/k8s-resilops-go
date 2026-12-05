@@ -85,7 +85,7 @@ The dashboard source is [grafana-dashboard.json](dashboards/grafana-dashboard.js
 
 ## Install
 
-The supplied Kustomize configuration deploys the controller, Prometheus, and Grafana. The Grafana image is built from pinned upstream Grafana source, updates the OpenFGA dependency, and uses the upstream Ubuntu slim image without bundled datasource plugins; the dashboard only requires Grafana's built-in Prometheus datasource. Grafana's admin password must be created separately; no default credential is stored in this repository.
+The supplied Kustomize configuration deploys the controller, Prometheus, and Grafana. The Grafana image is built from pinned upstream Grafana source, updates the OpenFGA dependency, applies a compatibility patch for OpenFGA's logger interface, and uses the upstream Ubuntu slim image without bundled datasource plugins; the dashboard only requires Grafana's built-in Prometheus datasource. Grafana's admin password must be created separately; no default credential is stored in this repository.
 
 Build the Grafana image locally with `docker build -f Dockerfile.grafana -t resilops-grafana:local .`. CI scans this image and publishes it to `ghcr.io/ssaiyajin/k8s-resilops-go-grafana` on pushes to `main`.
 

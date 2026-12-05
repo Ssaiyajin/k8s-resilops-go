@@ -8,7 +8,10 @@ WORKDIR /src
 RUN git clone --depth 1 --branch v13.3.2 https://github.com/grafana/grafana.git . \
     && test "$(git rev-parse HEAD)" = "b8e90ef2a99c8629339e7233a7a813456d87c075"
 
-RUN go mod edit -require=github.com/openfga/openfga@v1.23.0 \
+COPY patches/grafana-openfga-logger.patch /tmp/grafana-openfga-logger.patch
+
+RUN git apply /tmp/grafana-openfga-logger.patch \
+    && go mod edit -require=github.com/openfga/openfga@v1.23.0 \
     && go mod tidy \
     && make build-go GO_BUILD_TAGS=oss WIRE_TAGS=oss \
     && test -x bin/grafana
