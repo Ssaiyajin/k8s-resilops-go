@@ -73,7 +73,7 @@ jobs:
       - name: scan Prometheus image
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+          image-ref: prom/prometheus:v3.13.6-distroless@sha256:87693aa00ec4c4460b9ee0d24ae687a456c6c05a3969a6ef094e5252789fd1e7
           severity: CRITICAL,HIGH
           exit-code: "1"
           ignore-unfixed: true
