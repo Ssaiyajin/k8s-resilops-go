@@ -102,22 +102,24 @@ jobs:
 
       - name: deploy
         run: |
+          sed -i 's#image: ghcr.io/ssaiyajin/k8s-resilops-go:latest#image: resilops:ci\n          imagePullPolicy: IfNotPresent#' deploy/20-deployment.yaml
           kubectl apply -f deploy/
-          kubectl -n resilops-system set image deployment/resilops controller=resilops:ci
-          kubectl -n resilops-system patch deployment resilops --type=json \
-            -p '[{"op":"add","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
           kubectl -n resilops-system rollout status deployment/resilops --timeout=120s
 
       - name: leader election and endpoints
         run: |
+          holder=""
           for i in $(seq 1 30); do
-            if kubectl -n resilops-system logs deployment/resilops | grep -q "successfully acquired lease"; then
-              found=yes
-              break
-            fi
+            holder=$(kubectl -n resilops-system get lease resilops-leader -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
+            [ -n "$holder" ] && break
             sleep 2
           done
-          [ "$found" = "yes" ] || { echo "controller never acquired the lease"; exit 1; }
+          if [ -z "$holder" ]; then
+            echo "no leader lease was created"
+            kubectl -n resilops-system logs deployment/resilops
+            exit 1
+          fi
+          echo "lease held by $holder"
           kubectl -n resilops-system port-forward deployment/resilops 8000:8000 8080:8080 &
           sleep 3
           curl -sf localhost:8080/healthz
