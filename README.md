@@ -14,6 +14,17 @@ After a delete, the owner goes on a cooldown so one workload is not deleted over
 
 Dry run is on by default in the shipped manifests. In dry run the controller only logs what it would have deleted.
 
+## Decision rules
+
+For each pod, in this order:
+
+1. Ignored: the pod is in an ignored namespace (default `kube-system` and `local-path-storage`) or is already being deleted.
+2. Report: a container is waiting on `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName` or `CreateContainerConfigError`. A replacement pod would fail the same way, so the pod is never deleted.
+3. Ignored: no container is in `CrashLoopBackOff`, or its restart count is below the threshold (default 3).
+4. Skip: the pod is crash-looping but has no owner, or its owner was acted on within the cooldown (default 5 minutes).
+5. Delete: crash-looping at or above the threshold, has an owner, and the owner is not in cooldown. The owner recreates the pod.
+
+
 ## Configuration
 
 All settings are environment variables.
@@ -72,6 +83,4 @@ GitHub Actions runs gofmt, `go mod tidy`, vet and tests on every push. It also b
 
 ## Status
 
-Done: decision logic, reconciler, persistent cooldown, metrics, deploy manifests, CI and image build.
-
-Planned: end-to-end test on kind in CI, Grafana dashboard, leader election.
+Done: decision logic, reconciler, persistent cooldown, metrics,end-to-end test on kind, deploy manifests, CI and image build.
