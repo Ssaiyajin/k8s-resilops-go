@@ -31,6 +31,8 @@ All settings are environment variables.
 
 Metrics are served on port 8000 at `/metrics`. Besides the standard controller-runtime metrics there is one custom counter:
 
+A Grafana dashboard is in `dashboards/grafana-dashboard.json`. Import it and pick your Prometheus data source.
+
 - `resilops_pod_actions_total{action}` with the values `report`, `skip`, `delete` and `delete_dry_run`
 
 Health is served on port 8080 at `/healthz`.
