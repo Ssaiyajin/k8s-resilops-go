@@ -81,6 +81,10 @@ Metrics are exposed on port `8000` at `/metrics`. Liveness and readiness are exp
 | `resilops_pods_stuck_reported_total{reason}` | counter | Pods reported with an image or configuration failure. |
 | `resilops_cooldown_owners` | gauge | Deployment cooldowns currently active. |
 
+![ResilOps Grafana dashboard preview](assets/grafana-dashboard-preview.svg)
+
+*Static preview; values and chart lines are illustrative. The deployed dashboard displays live Prometheus data.*
+
 The dashboard source is [grafana-dashboard.json](dashboards/grafana-dashboard.json). The root Kustomize configuration generates a ConfigMap from this file, so edits to the dashboard are reflected on the next deployment.
 
 ## Install
