@@ -104,6 +104,7 @@ jobs:
         run: |
           sed -i 's#image: ghcr.io/ssaiyajin/k8s-resilops-go:latest#image: resilops:ci\n          imagePullPolicy: IfNotPresent#' deploy/20-deployment.yaml
           kubectl apply -f deploy/
+          kubectl -n resilops-system set env deployment/resilops RESILOPS_DRY_RUN=false RESILOPS_RESTART_THRESHOLD=1
           kubectl -n resilops-system rollout status deployment/resilops --timeout=120s
 
       - name: leader election and endpoints
@@ -125,9 +126,41 @@ jobs:
           curl -sf localhost:8080/healthz
           curl -sf localhost:8000/metrics | grep -q controller_runtime
 
+      - name: crash-looping pod is deleted, stuck pod is only reported
+        run: |
+          kubectl create namespace e2e
+          kubectl -n e2e create deployment crasher --image=busybox:1.36 -- sh -c 'exit 1'
+          kubectl -n e2e create deployment badimage --image=registry.invalid/app:1
+          kubectl -n resilops-system port-forward deployment/resilops 18000:8000 &
+          sleep 3
+
+          count() {
+            curl -sf localhost:18000/metrics \
+              | grep "^resilops_pod_actions_total{action=\"$1\"}" \
+              | awk '{print int($2)}'
+          }
+          wait_for() {
+            for i in $(seq 1 60); do
+              n=$(count "$1" || true)
+              if [ -n "$n" ] && [ "$n" -ge 1 ]; then return 0; fi
+              sleep 5
+            done
+            echo "action $1 never showed up in the metrics"
+            return 1
+          }
+
+          bad_before=$(kubectl -n e2e get pods -l app=badimage -o name)
+          wait_for delete
+          wait_for report
+          kubectl -n resilops-system logs deployment/resilops | grep "deleted pod"
+
+          bad_after=$(kubectl -n e2e get pods -l app=badimage -o name)
+          [ "$bad_before" = "$bad_after" ] || { echo "the stuck pod was replaced"; exit 1; }
+
       - name: logs on failure
         if: failure()
         run: |
-          kubectl -n resilops-system get pods -o wide
+          kubectl get pods -A
           kubectl -n resilops-system describe deployment resilops
           kubectl -n resilops-system logs deployment/resilops || true
+          kubectl -n e2e get pods || true
