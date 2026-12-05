@@ -85,7 +85,9 @@ The dashboard source is [grafana-dashboard.json](dashboards/grafana-dashboard.js
 
 ## Install
 
-The supplied Kustomize configuration deploys the controller, Prometheus, and Grafana. Grafana's admin password must be created separately; no default credential is stored in this repository.
+The supplied Kustomize configuration deploys the controller, Prometheus, and Grafana. The Grafana image is built from pinned upstream Grafana source, updates the OpenFGA dependency, and uses the upstream Ubuntu slim image without bundled datasource plugins; the dashboard only requires Grafana's built-in Prometheus datasource. Grafana's admin password must be created separately; no default credential is stored in this repository.
+
+Build the Grafana image locally with `docker build -f Dockerfile.grafana -t resilops-grafana:local .`. CI scans this image and publishes it to `ghcr.io/ssaiyajin/k8s-resilops-go-grafana` on pushes to `main`.
 
 ```sh
 kubectl apply -f deploy/00-namespace.yaml
@@ -118,8 +120,8 @@ Prometheus data and Grafana state use `emptyDir` volumes and are lost when their
 - The controller ServiceAccount is limited to namespace-scoped workload access plus state and leader-election access in `resilops-system`. Prometheus and Grafana do not mount ServiceAccount tokens.
 - NetworkPolicies restrict controller metrics ingress to Prometheus and Prometheus UI ingress to Grafana. Health probes remain reachable. NetworkPolicies require a CNI that enforces them.
 - Grafana requires a separately managed admin Secret, disables anonymous access and sign-up, and is not exposed through an Ingress or LoadBalancer. Do not expose it without TLS and an appropriate authentication layer.
-- Prometheus and Grafana images are pinned by version and digest. The sample controller manifest uses the `latest` tag for convenient installation; production releases should replace it with an immutable image digest.
-- CI runs `govulncheck`, Go tests and vet, and Trivy scans for the controller and monitoring images.
+- Prometheus and Grafana base images are pinned by version and digest, and the Grafana source revision is pinned in `Dockerfile.grafana`. The sample manifests use published `latest` image tags for convenient installation; production releases should replace them with immutable image digests.
+- CI runs `govulncheck`, Go tests and vet, and Trivy scans for the controller, Prometheus, and custom minimal Grafana image.
 
 These controls reduce common deployment risks but are not a substitute for reviewing the manifests against the security requirements of a specific cluster.
 
