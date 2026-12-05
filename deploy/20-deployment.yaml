@@ -16,6 +16,7 @@ spec:
         app: resilops
     spec:
       serviceAccountName: resilops
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
       containers:
