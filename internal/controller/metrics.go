@@ -17,28 +17,28 @@ var cooldownMetricState = struct {
 var (
 	ruleEvaluations = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "resilops_rule_evaluations",
+			Name: "resilops_rule_evaluations_total",
 			Help: "Pod events evaluated by the crash-loop rule.",
 		},
 		[]string{"result"},
 	)
 	deploymentsRestarted = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "resilops_deployments_restarted",
+			Name: "resilops_deployments_restarted_total",
 			Help: "Deployment rollout restarts triggered by the controller.",
 		},
 		[]string{"namespace"},
 	)
 	controllerErrors = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "resilops_errors",
+			Name: "resilops_errors_total",
 			Help: "Controller operations that failed.",
 		},
 		[]string{"operation"},
 	)
 	podsStuckReported = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "resilops_pods_stuck_reported",
+			Name: "resilops_pods_stuck_reported_total",
 			Help: "Pods reported as stuck on an image or configuration problem.",
 		},
 		[]string{"reason"},
