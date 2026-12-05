@@ -1,0 +1,133 @@
+name: ci
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go mod tidy
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -race -cover ./...
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ghcr.io/ssaiyajin/k8s-resilops-go:ci
+
+      - name: trivy scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ghcr.io/ssaiyajin/k8s-resilops-go:ci
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+          ignore-unfixed: true
+
+      - name: log in to ghcr
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: push image
+        if: github.ref == 'refs/heads/main'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/ssaiyajin/k8s-resilops-go:latest
+            ghcr.io/ssaiyajin/k8s-resilops-go:${{ github.sha }}
+  
+  smoke:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build image
+        run: docker build -t resilops:ci .
+
+      - name: create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: resilops
+
+      - name: load image
+        run: kind load docker-image resilops:ci --name resilops
+
+      - name: deploy
+        run: |
+          sed -i 's#image: ghcr.io/ssaiyajin/k8s-resilops-go:latest#image: resilops:ci\n          imagePullPolicy: IfNotPresent#' deploy/20-deployment.yaml
+          kubectl apply -f deploy/
+          kubectl -n resilops-system rollout status deployment/resilops --timeout=120s
+
+      - name: leader election and endpoints
+        run: |
+          holder=""
+          for i in $(seq 1 30); do
+            holder=$(kubectl -n resilops-system get lease resilops-leader -o jsonpath='{.spec.holderIdentity}' 2>/dev/null || true)
+            [ -n "$holder" ] && break
+            sleep 2
+          done
+          if [ -z "$holder" ]; then
+            echo "no leader lease was created"
+            kubectl -n resilops-system logs deployment/resilops
+            exit 1
+          fi
+          echo "lease held by $holder"
+          kubectl -n resilops-system port-forward deployment/resilops 8000:8000 8080:8080 &
+          sleep 3
+          curl -sf localhost:8080/healthz
+          curl -sf localhost:8000/metrics | grep -q controller_runtime
+
+      - name: logs on failure
+        if: failure()
+        run: |
+          kubectl -n resilops-system get pods -o wide
+          kubectl -n resilops-system describe deployment resilops
+          kubectl -n resilops-system logs deployment/resilops || true

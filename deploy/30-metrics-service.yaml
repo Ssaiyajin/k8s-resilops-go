@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: resilops-metrics
+  namespace: resilops-system
+  labels:
+    app: resilops
+spec:
+  selector:
+    app: resilops
+  ports:
+    - name: metrics
+      port: 8000
+      targetPort: metrics
