@@ -45,7 +45,14 @@ docker build -t resilops:dev .
 kind load docker-image resilops:dev --name resilops
 kubectl apply -f deploy/
 kubectl -n resilops-system set image deployment/resilops controller=resilops:dev
+kubectl -n resilops-system patch deployment resilops --type=json -p '[{"op":"add","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
+kubectl -n resilops-system rollout status deployment/resilops
 kubectl -n resilops-system logs deployment/resilops -f
+```
+To remove everything when you're done:
+
+```
+kind delete cluster --name resilops
 ```
 
 The manifests in `deploy/` create the namespace, a service account, and RBAC. The controller can get, list, watch and delete pods cluster-wide, and can read and write ConfigMaps only in its own namespace. Leader election is on, so only one replica acts at a time. Set `RESILOPS_LEADER_ELECT` to `false` to turn it off for local runs.

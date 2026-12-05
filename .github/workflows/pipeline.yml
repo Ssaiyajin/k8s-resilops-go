@@ -82,3 +82,50 @@ jobs:
           tags: |
             ghcr.io/ssaiyajin/k8s-resilops-go:latest
             ghcr.io/ssaiyajin/k8s-resilops-go:${{ github.sha }}
+  
+  smoke:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build image
+        run: docker build -t resilops:ci .
+
+      - name: create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: resilops
+
+      - name: load image
+        run: kind load docker-image resilops:ci --name resilops
+
+      - name: deploy
+        run: |
+          kubectl apply -f deploy/
+          kubectl -n resilops-system set image deployment/resilops controller=resilops:ci
+          kubectl -n resilops-system patch deployment resilops --type=json \
+            -p '[{"op":"add","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
+          kubectl -n resilops-system rollout status deployment/resilops --timeout=120s
+
+      - name: leader election and endpoints
+        run: |
+          for i in $(seq 1 30); do
+            if kubectl -n resilops-system logs deployment/resilops | grep -q "successfully acquired lease"; then
+              found=yes
+              break
+            fi
+            sleep 2
+          done
+          [ "$found" = "yes" ] || { echo "controller never acquired the lease"; exit 1; }
+          kubectl -n resilops-system port-forward deployment/resilops 8000:8000 8080:8080 &
+          sleep 3
+          curl -sf localhost:8080/healthz
+          curl -sf localhost:8000/metrics | grep -q controller_runtime
+
+      - name: logs on failure
+        if: failure()
+        run: |
+          kubectl -n resilops-system get pods -o wide
+          kubectl -n resilops-system describe deployment resilops
+          kubectl -n resilops-system logs deployment/resilops || true
