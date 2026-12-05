@@ -8,5 +8,5 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/controller ./cmd/c
 
 FROM gcr.io/distroless/static:nonroot
 COPY --from=build /out/controller /controller
-USER nonroot:nonroot
+USER 65532:65532
 ENTRYPOINT ["/controller"]
