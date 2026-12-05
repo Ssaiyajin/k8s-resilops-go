@@ -25,6 +25,14 @@ spec:
           env:
             - name: RESILOPS_NAMESPACE
               value: resilops-system
+            - name: RESILOPS_TARGET_NAMESPACES
+              value: "default"
+            - name: RESILOPS_RESTART_THRESHOLD
+              value: "5"
+            - name: RESILOPS_RESTART_WINDOW_SECONDS
+              value: "600"
+            - name: RESILOPS_COOLDOWN_SECONDS
+              value: "300"
             - name: RESILOPS_DRY_RUN
               value: "true"
           ports:

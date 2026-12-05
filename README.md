@@ -1,86 +1,116 @@
 # k8s-resilops-go
 
-A small Kubernetes controller written in Go. It watches pods, decides what to do with each one, and can delete pods that are stuck so their owner recreates them. It is a Go port of my Python k8s-resilops project.
+ResilOps is a Kubernetes self-healing controller implemented in Go. It watches opted-in pods, tracks observed restart-count increases, and triggers a normal Deployment rollout when repeated crash loops cross a configurable threshold. It does not delete individual pods.
 
-## How it works
+## Recovery behavior
 
-For every pod event the reconciler calls `Decide`, which returns one of three actions:
+The controller considers a pod only when all of the following hold:
 
-- `report`: the pod is stuck, the controller logs it and leaves it alone
-- `skip`: the pod is crash-looping, the controller logs it and leaves it alone
-- `delete`: the controller deletes the pod so its owner (Deployment, ReplicaSet and so on) creates a fresh one
+- Its namespace is in `RESILOPS_TARGET_NAMESPACES` (default: `default`) and not in `RESILOPS_IGNORED_NAMESPACES`.
+- The pod template has `resilops.io/enabled: "true"`.
+- A container is waiting with reason `CrashLoopBackOff`.
+- At least five restart-count increases have been observed within the last ten minutes (both values are configurable).
+- The pod is owned by a current ReplicaSet, which in turn is owned by a current Deployment.
+- The Deployment template also has `resilops.io/enabled: "true"`.
+- The Deployment is not in its five-minute cooldown.
+- The pod is not terminating.
 
-After a delete, the owner goes on a cooldown so one workload is not deleted over and over. The cooldown is stored in a ConfigMap (`resilops-state` in the controller's namespace), so it survives a controller restart.
+The controller patches `resilops.io/restarted-at` on the Deployment's pod template. Kubernetes then performs the rollout using the Deployment's normal strategy. Image and configuration failures (`ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, and `CreateContainerConfigError`) are reported with a Warning Event and are never restarted.
 
-Dry run is on by default in the shipped manifests. In dry run the controller only logs what it would have deleted.
+Restart counts are cumulative, so the first observation of each pod/container is a baseline. Only subsequent increases count toward the rolling window. If the controller misses an event, Kubernetes does not provide timestamps for individual restarts; the observation window is therefore best-effort. Restart observations and Deployment cooldowns are persisted in the `resilops-state` ConfigMap, including across controller restarts. A failed initial state read blocks recovery actions and is retried on the next pod event.
 
-## Decision rules
+Dry-run logs a would-be rollout without patching the Deployment, recording a cooldown, or emitting a restart Event. The shipped Deployment manifest enables dry-run by default; set `RESILOPS_DRY_RUN` to `"false"` to activate recovery.
 
-For each pod, in this order:
+## Opt in a workload
 
-1. Ignored: the pod is in an ignored namespace (default `kube-system` and `local-path-storage`) or is already being deleted.
-2. Report: a container is waiting on `ImagePullBackOff`, `ErrImagePull`, `InvalidImageName` or `CreateContainerConfigError`. A replacement pod would fail the same way, so the pod is never deleted.
-3. Ignored: no container is in `CrashLoopBackOff`, or its restart count is below the threshold (default 3).
-4. Skip: the pod is crash-looping but has no owner, or its owner was acted on within the cooldown (default 5 minutes).
-5. Delete: crash-looping at or above the threshold, has an owner, and the owner is not in cooldown. The owner recreates the pod.
+Set the annotation on the Deployment's pod template (not only on the Deployment object):
 
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        resilops.io/enabled: "true"
+```
+
+The [crasher example](examples/crasher.yaml) is opted in and exits repeatedly. The [bad-image example](examples/bad-image.yaml) demonstrates a stuck pod that should be reported but not rolled out. These examples intentionally create unhealthy workloads; use a development cluster.
 
 ## Configuration
 
-All settings are environment variables.
+Configuration is supplied through environment variables:
 
-| Variable | Meaning |
-| --- | --- |
-| `RESILOPS_DRY_RUN` | `true` logs deletes without doing them |
-| `RESILOPS_RESTART_THRESHOLD` | restart count used by the decision logic |
-| `RESILOPS_COOLDOWN_SECONDS` | how long an owner is left alone after a delete |
-| `RESILOPS_IGNORED_NAMESPACES` | namespaces the controller never touches |
-| `RESILOPS_NAMESPACE` | namespace for the state ConfigMap, default `resilops-system` |
-| `RESILOPS_METRICS_PORT` | metrics port, default `8000` |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `RESILOPS_TARGET_NAMESPACES` | `default` | Comma-separated namespaces to watch and evaluate. |
+| `RESILOPS_IGNORED_NAMESPACES` | `kube-system,local-path-storage` | Comma-separated namespaces always skipped. |
+| `RESILOPS_RESTART_THRESHOLD` | `5` | Observed restart-count increases required for recovery. |
+| `RESILOPS_RESTART_WINDOW_SECONDS` | `600` | Rolling window for observed restart increases. |
+| `RESILOPS_COOLDOWN_SECONDS` | `300` | Minimum time between rollouts of the same Deployment. |
+| `RESILOPS_DRY_RUN` | `false` | Log would-be rollouts instead of changing Deployments. |
+| `RESILOPS_NAMESPACE` | `resilops-system` | Namespace containing the state ConfigMap and leader-election Lease. |
+| `RESILOPS_METRICS_PORT` | `8000` | Prometheus metrics port. |
+| `RESILOPS_LEADER_ELECT` | `true` | Set to `false` only for isolated local development. |
 
-## Metrics
+Threshold and duration values must be positive integers. At least one target namespace must be configured.
 
-Metrics are served on port 8000 at `/metrics`. Besides the standard controller-runtime metrics there is one custom counter:
+The cache watches only configured target namespaces. RBAC is namespace-scoped: `deploy/10-rbac.yaml` grants access to the default workload namespace and state in `resilops-system`. For each additional target namespace, create an equivalent `resilops-workloads` Role and RoleBinding in that namespace, binding to the `resilops` ServiceAccount in `resilops-system`. The workload Role needs Pod `get/list/watch`, ReplicaSet `get`, Deployment `get/patch`, and Event `create/patch`. Do not replace these namespace-scoped grants with cluster-wide Deployment write access.
 
-A Grafana dashboard is in `dashboards/grafana-dashboard.json`. Import it and pick your Prometheus data source.
+## Metrics and Events
 
-- `resilops_pod_actions_total{action}` with the values `report`, `skip`, `delete` and `delete_dry_run`
+Metrics are exposed at `:8000/metrics`; health is exposed at `:8080/healthz`.
 
-Health is served on port 8080 at `/healthz`.
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `resilops_deployments_restarted_total{namespace}` | counter | Deployment rollout restarts triggered. |
+| `resilops_rule_evaluations_total{result}` | counter | Evaluations by outcome: ignore, skip, report, error, cooldown, dry_run, restart, or state_error. |
+| `resilops_errors_total{operation}` | counter | Failed state load/save, owner resolution, or rollout operations. |
+| `resilops_pods_stuck_reported_total{reason}` | counter | Pods reported as stuck, once per pod while the controller is running. |
+| `resilops_cooldown_owners` | gauge | Deployment cooldowns currently active. |
 
-## Run it on kind
+The Grafana dashboard JSON is at [dashboards/grafana-dashboard.json](dashboards/grafana-dashboard.json). Kubernetes Warning Events use reasons `PodStuck` and `DeploymentRestarted`.
 
-You need Docker, kind and kubectl.
+## Run locally with kind
 
-```
+You need Docker, [kind](https://kind.sigs.k8s.io/), and kubectl.
+
+```sh
 kind create cluster --name resilops
 docker build -t resilops:dev .
 kind load docker-image resilops:dev --name resilops
 kubectl apply -f deploy/
 kubectl -n resilops-system set image deployment/resilops controller=resilops:dev
-kubectl -n resilops-system patch deployment resilops --type=json -p '[{"op":"add","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
+kubectl -n resilops-system patch deployment resilops --type=json -p='[{"op":"add","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
 kubectl -n resilops-system rollout status deployment/resilops
-kubectl -n resilops-system logs deployment/resilops -f
 ```
-To remove everything when you're done:
 
+To test recovery, disable dry-run and apply the example workloads:
+
+```sh
+kubectl -n resilops-system set env deployment/resilops RESILOPS_DRY_RUN=false
+kubectl apply -f examples/crasher.yaml
+kubectl apply -f examples/bad-image.yaml
+kubectl -n resilops-system logs deployment/resilops -f
+kubectl get events -A --field-selector reason=DeploymentRestarted
+kubectl get events -A --field-selector reason=PodStuck
 ```
+
+The crash-looping workload must first establish its baseline and then observe the configured number of additional restarts within the window. Verify the rollout by checking the Deployment's `resilops.io/restarted-at` pod-template annotation. Check cooldown persistence by confirming `resilops-state` contains the Deployment cooldown before restarting the controller, then restart the controller and verify a second qualifying pod for the same Deployment does not trigger a rollout before cooldown expiry.
+
+Clean up with:
+
+```sh
+kubectl delete -f examples/crasher.yaml --ignore-not-found
+kubectl delete -f examples/bad-image.yaml --ignore-not-found
+kubectl delete -f deploy/
 kind delete cluster --name resilops
 ```
 
-The manifests in `deploy/` create the namespace, a service account, and RBAC. The controller can get, list, watch and delete pods cluster-wide, and can read and write ConfigMaps only in its own namespace. Leader election is on, so only one replica acts at a time. Set `RESILOPS_LEADER_ELECT` to `false` to turn it off for local runs.
-
-To let it delete for real, set `RESILOPS_DRY_RUN` to `"false"` in `deploy/20-deployment.yaml`.
-
 ## Development
 
-```
-go vet ./...
+```sh
 go test ./...
+go test -race ./...
+go vet ./...
 ```
 
-GitHub Actions runs gofmt, `go mod tidy`, vet and tests on every push. It also builds the image and scans it with Trivy, and publishes to GHCR from `main`.
-
-## Status
-
-Done: decision logic, reconciler, persistent cooldown, metrics,end-to-end test on kind, deploy manifests, CI and image build.
+The Go implementation includes unit tests for policy decisions, rolling restart observations, ConfigMap migration/update behavior, Deployment ownership validation, dry-run, cooldown, and state restoration. The GitHub Actions smoke workflow exercises the controller on kind.

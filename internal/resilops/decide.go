@@ -1,19 +1,26 @@
 package resilops
 
 import (
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // Action is what the controller should do with a pod.
 type Action string
 
 const (
-	ActionIgnore Action = "ignore"
-	ActionSkip   Action = "skip"
-	ActionReport Action = "report"
-	ActionDelete Action = "delete"
+	ActionIgnore  Action = "ignore"
+	ActionSkip    Action = "skip"
+	ActionReport  Action = "report"
+	ActionRestart Action = "restart"
+)
+
+const (
+	OptInAnnotation   = "resilops.io/enabled"
+	RestartAnnotation = "resilops.io/restarted-at"
 )
 
 // Decision is the verdict for one pod.
@@ -24,25 +31,31 @@ type Decision struct {
 	Restarts  int32
 }
 
-// Config holds the settings that decide() reads.
+// Config contains the controller's namespace and recovery policy.
 type Config struct {
+	TargetNamespaces  map[string]bool
 	IgnoredNamespaces map[string]bool
 	RestartThreshold  int32
+	RestartWindow     time.Duration
 	Cooldown          time.Duration
 }
 
 func DefaultConfig() Config {
 	return Config{
+		TargetNamespaces: map[string]bool{
+			"default": true,
+		},
 		IgnoredNamespaces: map[string]bool{
 			"kube-system":        true,
 			"local-path-storage": true,
 		},
-		RestartThreshold: 3,
+		RestartThreshold: 5,
+		RestartWindow:    10 * time.Minute,
 		Cooldown:         5 * time.Minute,
 	}
 }
 
-// Pods stuck on these reasons are reported, never deleted, because a
+// Pods stuck on these reasons are reported, never restarted, because a
 // replacement pod would fail the same way.
 var stuckReasons = map[string]bool{
 	"ImagePullBackOff":           true,
@@ -81,22 +94,27 @@ func findStuck(pod *corev1.Pod) (string, string, bool) {
 	return "", "", false
 }
 
-func ownerUID(pod *corev1.Pod) (string, bool) {
+func ControllerOwner(pod *corev1.Pod) *metav1.OwnerReference {
 	if len(pod.OwnerReferences) == 0 {
-		return "", false
+		return nil
 	}
-	return string(pod.OwnerReferences[0].UID), true
+	for i := range pod.OwnerReferences {
+		if pod.OwnerReferences[i].Controller != nil && *pod.OwnerReferences[i].Controller {
+			return &pod.OwnerReferences[i]
+		}
+	}
+	return &pod.OwnerReferences[0]
 }
 
-func inCooldown(uid string, lastAction map[string]time.Time, now time.Time, cooldown time.Duration) bool {
-	last, ok := lastAction[uid]
-	return ok && now.Sub(last) < cooldown
+// IsOptedIn reports whether the workload explicitly enables recovery.
+func IsOptedIn(annotations map[string]string) bool {
+	return strings.EqualFold(annotations[OptInAnnotation], "true")
 }
 
-// Decide says what to do with a pod. It never talks to the cluster, and it
-// takes the current time as an argument so tests do not depend on the clock.
-func Decide(pod *corev1.Pod, cfg Config, lastAction map[string]time.Time, now time.Time) Decision {
-	if cfg.IgnoredNamespaces[pod.Namespace] || pod.DeletionTimestamp != nil {
+// Decide applies the pod-level policy without making Kubernetes API calls.
+func Decide(pod *corev1.Pod, cfg Config, recentRestarts map[string]int) Decision {
+	if !cfg.TargetNamespaces[pod.Namespace] || cfg.IgnoredNamespaces[pod.Namespace] ||
+		pod.DeletionTimestamp != nil || !IsOptedIn(pod.Annotations) {
 		return Decision{Action: ActionIgnore}
 	}
 
@@ -104,27 +122,25 @@ func Decide(pod *corev1.Pod, cfg Config, lastAction map[string]time.Time, now ti
 		return Decision{Action: ActionReport, Reason: reason, Container: container}
 	}
 
-	container, restarts, ok := findCrashLoop(pod)
-	if !ok || restarts < cfg.RestartThreshold {
-		return Decision{Action: ActionIgnore}
-	}
-
-	uid, hasOwner := ownerUID(pod)
-	if !hasOwner {
+	for _, status := range pod.Status.ContainerStatuses {
+		if waitingReason(status) != "CrashLoopBackOff" ||
+			recentRestarts[status.Name] < int(cfg.RestartThreshold) {
+			continue
+		}
+		owner := ControllerOwner(pod)
+		if owner == nil || owner.Kind != "ReplicaSet" {
+			return Decision{
+				Action:    ActionSkip,
+				Reason:    "crash-looping pod is not owned by a ReplicaSet",
+				Container: status.Name,
+				Restarts:  int32(recentRestarts[status.Name]),
+			}
+		}
 		return Decision{
-			Action:    ActionSkip,
-			Reason:    "crash-looping but has no owner, leaving it alone",
-			Container: container,
-			Restarts:  restarts,
+			Action:    ActionRestart,
+			Container: status.Name,
+			Restarts:  int32(recentRestarts[status.Name]),
 		}
 	}
-	if inCooldown(uid, lastAction, now, cfg.Cooldown) {
-		return Decision{
-			Action:    ActionSkip,
-			Reason:    "crash-looping, owner is in cooldown",
-			Container: container,
-			Restarts:  restarts,
-		}
-	}
-	return Decision{Action: ActionDelete, Container: container, Restarts: restarts}
+	return Decision{Action: ActionIgnore}
 }

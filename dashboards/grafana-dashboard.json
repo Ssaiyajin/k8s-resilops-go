@@ -1,5 +1,5 @@
 {
-  "title": "k8s-resilops",
+  "title": "ResilOps | Recovery Overview",
   "uid": "resilops",
   "schemaVersion": 39,
   "version": 1,
@@ -19,12 +19,12 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Pods deleted (24h)",
+      "title": "Deployment rollouts (24h)",
       "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
         {
-          "expr": "sum(increase(resilops_pod_actions_total{action=\"delete\"}[24h]))",
+          "expr": "sum(increase(resilops_deployments_restarted_total[24h]))",
           "refId": "A"
         }
       ]
@@ -32,53 +32,57 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Dry-run deletes (24h)",
+      "title": "Owners in cooldown",
       "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
-        {
-          "expr": "sum(increase(resilops_pod_actions_total{action=\"delete_dry_run\"}[24h]))",
-          "refId": "A"
-        }
+        { "expr": "resilops_cooldown_owners", "refId": "A" }
       ]
     },
     {
       "id": 3,
       "type": "stat",
-      "title": "Reconcile errors (24h)",
+      "title": "Controller errors (24h)",
       "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
-        {
-          "expr": "sum(increase(controller_runtime_reconcile_errors_total{controller=\"pod\"}[24h]))",
-          "refId": "A"
-        }
+        { "expr": "sum(increase(resilops_errors_total[24h]))", "refId": "A" }
       ]
     },
     {
       "id": 4,
-      "type": "timeseries",
-      "title": "Decisions per minute, by action",
-      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 5 },
+      "type": "stat",
+      "title": "Stuck pods reported (24h)",
+      "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
-        {
-          "expr": "sum by (action) (rate(resilops_pod_actions_total[5m])) * 60",
-          "legendFormat": "{{action}}",
-          "refId": "A"
-        }
+        { "expr": "sum(increase(resilops_pods_stuck_reported_total[24h]))", "refId": "A" }
       ]
     },
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Reconciles per minute, by result",
+      "title": "Rule evaluations per minute",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 5 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [
+        {
+          "expr": "sum by (result) (rate(resilops_rule_evaluations_total[5m])) * 60",
+          "legendFormat": "{{result}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Deployment rollouts per minute",
       "gridPos": { "h": 9, "w": 12, "x": 12, "y": 5 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
         {
-          "expr": "sum by (result) (rate(controller_runtime_reconcile_total{controller=\"pod\"}[5m])) * 60",
-          "legendFormat": "{{result}}",
+          "expr": "sum by (namespace) (rate(resilops_deployments_restarted_total[5m])) * 60",
+          "legendFormat": "{{namespace}}",
           "refId": "A"
         }
       ]

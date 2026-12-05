@@ -126,36 +126,53 @@ jobs:
           curl -sf localhost:8080/healthz
           curl -sf localhost:8000/metrics | grep -q controller_runtime
 
-      - name: crash-looping pod is deleted, stuck pod is only reported
+      - name: opted-in Deployment rolls out, stuck pod is reported, cooldown survives restart
         run: |
-          kubectl create namespace e2e
-          kubectl -n e2e create deployment crasher --image=busybox:1.36 -- sh -c 'exit 1'
-          kubectl -n e2e create deployment badimage --image=registry.invalid/app:1
+          kubectl create deployment crasher --image=busybox:1.36 -- /bin/sh -c 'exit 1'
+          kubectl patch deployment crasher --type=merge -p '{"spec":{"template":{"metadata":{"annotations":{"resilops.io/enabled":"true"}}}}}'
+          kubectl create deployment badimage --image=registry.invalid/app:1
+          kubectl patch deployment badimage --type=merge -p '{"spec":{"template":{"metadata":{"annotations":{"resilops.io/enabled":"true"}}}}}'
           kubectl -n resilops-system port-forward deployment/resilops 18000:8000 &
           sleep 3
 
-          count() {
-            curl -sf localhost:18000/metrics \
-              | grep "^resilops_pod_actions_total{action=\"$1\"}" \
-              | awk '{print int($2)}'
-          }
-          wait_for() {
+          wait_for_metric() {
             for i in $(seq 1 60); do
-              n=$(count "$1" || true)
+              n=$(curl -sf localhost:18000/metrics \
+                | grep "^resilops_deployments_restarted_total{namespace=\"default\"}" \
+                | awk '{print int($2)}' || true)
               if [ -n "$n" ] && [ "$n" -ge 1 ]; then return 0; fi
               sleep 5
             done
-            echo "action $1 never showed up in the metrics"
+            echo "no Deployment rollout was reported"
             return 1
           }
 
-          bad_before=$(kubectl -n e2e get pods -l app=badimage -o name)
-          wait_for delete
-          wait_for report
-          kubectl -n resilops-system logs deployment/resilops | grep "deleted pod"
+          wait_for_metric
+          kubectl get deployment crasher -o jsonpath='{.spec.template.metadata.annotations.resilops\.io/restarted-at}' | grep -q .
+          restart_before=$(kubectl get deployment crasher -o jsonpath='{.spec.template.metadata.annotations.resilops\.io/restarted-at}')
+          test -z "$(kubectl get deployment badimage -o jsonpath='{.spec.template.metadata.annotations.resilops\.io/restarted-at}')"
+          kubectl get events --field-selector reason=DeploymentRestarted | grep -q crasher
+          kubectl get events --field-selector reason=PodStuck | grep -q badimage
+          state_before=$(kubectl -n resilops-system get configmap resilops-state -o jsonpath='{.data.state\.json}')
+          deployment_uid=$(kubectl get deployment crasher -o jsonpath='{.metadata.uid}')
+          echo "$state_before" | grep -q "$deployment_uid"
 
-          bad_after=$(kubectl -n e2e get pods -l app=badimage -o name)
-          [ "$bad_before" = "$bad_after" ] || { echo "the stuck pod was replaced"; exit 1; }
+          kubectl -n resilops-system rollout restart deployment/resilops
+          kubectl -n resilops-system rollout status deployment/resilops --timeout=120s
+          kubectl delete pod -l app=crasher
+          for i in $(seq 1 60); do
+            if kubectl -n resilops-system logs deployment/resilops | grep -q "Deployment is in cooldown"; then break; fi
+            sleep 5
+          done
+          kubectl -n resilops-system logs deployment/resilops | grep -q "Deployment is in cooldown" || {
+            echo "the restarted controller did not observe the Deployment cooldown"
+            exit 1
+          }
+          [ "$(kubectl get deployment crasher -o jsonpath='{.spec.template.metadata.annotations.resilops\.io/restarted-at}')" = "$restart_before" ] || {
+            echo "a second rollout occurred despite the persisted cooldown"
+            exit 1
+          }
+          kubectl -n resilops-system logs deployment/resilops | grep -q "restored controller state"
 
       - name: logs on failure
         if: failure()
@@ -163,4 +180,3 @@ jobs:
           kubectl get pods -A
           kubectl -n resilops-system describe deployment resilops
           kubectl -n resilops-system logs deployment/resilops || true
-          kubectl -n e2e get pods || true
