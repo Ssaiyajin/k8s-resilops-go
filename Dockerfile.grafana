@@ -10,7 +10,8 @@ RUN git clone --depth 1 --branch v13.3.2 https://github.com/grafana/grafana.git 
 
 COPY patches/grafana-openfga-logger.patch /tmp/grafana-openfga-logger.patch
 
-RUN git apply /tmp/grafana-openfga-logger.patch \
+RUN sed -i 's/\r$//' /tmp/grafana-openfga-logger.patch \
+    && git apply /tmp/grafana-openfga-logger.patch \
     && go mod edit -require=github.com/openfga/openfga@v1.23.0 \
     && go mod tidy \
     && make build-go GO_BUILD_TAGS=oss WIRE_TAGS=oss \
