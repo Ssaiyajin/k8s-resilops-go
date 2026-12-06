@@ -12,14 +12,20 @@ import (
 type Action string
 
 const (
-	ActionIgnore  Action = "ignore"
-	ActionSkip    Action = "skip"
-	ActionReport  Action = "report"
+	// ActionIgnore leaves the pod unchanged without reporting it.
+	ActionIgnore Action = "ignore"
+	// ActionSkip leaves the pod unchanged because recovery is not safe.
+	ActionSkip Action = "skip"
+	// ActionReport records a problem that recovery cannot resolve.
+	ActionReport Action = "report"
+	// ActionRestart triggers a rollout of the pod's owning Deployment.
 	ActionRestart Action = "restart"
 )
 
 const (
-	OptInAnnotation   = "resilops.io/enabled"
+	// OptInAnnotation enables recovery for a workload's pod template.
+	OptInAnnotation = "resilops.io/enabled"
+	// RestartAnnotation records a controller-triggered Deployment rollout.
 	RestartAnnotation = "resilops.io/restarted-at"
 )
 
@@ -40,6 +46,7 @@ type Config struct {
 	Cooldown          time.Duration
 }
 
+// DefaultConfig returns the controller's default recovery settings.
 func DefaultConfig() Config {
 	return Config{
 		TargetNamespaces: map[string]bool{
@@ -94,6 +101,7 @@ func findStuck(pod *corev1.Pod) (string, string, bool) {
 	return "", "", false
 }
 
+// ControllerOwner returns the pod owner reference marked as its controller.
 func ControllerOwner(pod *corev1.Pod) *metav1.OwnerReference {
 	if len(pod.OwnerReferences) == 0 {
 		return nil

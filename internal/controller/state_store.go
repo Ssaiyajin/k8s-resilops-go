@@ -15,13 +15,15 @@ import (
 
 // StateStore keeps recovery state somewhere that survives a restart.
 type StateStore interface {
+	// Load returns persisted state with expired entries removed.
 	Load(ctx context.Context, now time.Time) (resilops.ControllerState, error)
+	// Save persists the current controller state.
 	Save(ctx context.Context, state resilops.ControllerState) error
 }
 
 // ConfigMapStore keeps cooldowns and restart observations in one ConfigMap.
 type ConfigMapStore struct {
-	Reader        client.Reader // should read straight from the API server, not a cache
+	Reader        client.Reader // Must read directly from the API server, not a cache.
 	Writer        client.Writer
 	Namespace     string
 	Name          string

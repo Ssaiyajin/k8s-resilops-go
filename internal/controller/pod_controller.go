@@ -33,6 +33,7 @@ type PodReconciler struct {
 	reported map[string]string
 }
 
+// NewPodReconciler creates a pod reconciler with the supplied policy.
 func NewPodReconciler(c client.Client, cfg resilops.Config, dryRun bool) *PodReconciler {
 	ruleEvaluations.WithLabelValues("ignore")
 	for namespace := range cfg.TargetNamespaces {
@@ -48,6 +49,7 @@ func NewPodReconciler(c client.Client, cfg resilops.Config, dryRun bool) *PodRec
 	}
 }
 
+// SetupWithManager registers pod events with the controller manager.
 func (r *PodReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).For(&corev1.Pod{}).Complete(r)
 }
@@ -202,6 +204,7 @@ func controllerOwnerReference(references []metav1.OwnerReference) *metav1.OwnerR
 	return nil
 }
 
+// Reconcile evaluates a pod and may trigger a rollout of its owning Deployment.
 func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	var pod corev1.Pod

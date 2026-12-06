@@ -10,16 +10,19 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
+// StateKey is the ConfigMap data key for serialized controller state.
 const StateKey = "state.json"
 
 const persistedTimestampTolerance = time.Millisecond
 
+// RestartObservation tracks a container's restart count and recent increases.
 type RestartObservation struct {
 	Count        int32
 	Timestamps   []time.Time
 	LastObserved time.Time
 }
 
+// ControllerState contains persisted cooldowns and restart observations.
 type ControllerState struct {
 	Cooldowns           map[string]time.Time
 	RestartObservations map[string]RestartObservation
@@ -36,6 +39,7 @@ type serializedState struct {
 	RestartObservations map[string]serializedRestartObservation `json:"restart_observations"`
 }
 
+// EmptyState returns controller state with initialized maps.
 func EmptyState() ControllerState {
 	return ControllerState{
 		Cooldowns:           map[string]time.Time{},
@@ -88,6 +92,7 @@ func ParseControllerState(data map[string]string) (ControllerState, error) {
 	return state, nil
 }
 
+// FormatControllerState serializes controller state for ConfigMap storage.
 func FormatControllerState(state ControllerState) (map[string]string, error) {
 	saved := serializedState{
 		Cooldowns:           make(map[string]float64, len(state.Cooldowns)),
@@ -118,6 +123,7 @@ func FormatControllerState(state ControllerState) (map[string]string, error) {
 	return map[string]string{StateKey: string(raw)}, nil
 }
 
+// PruneControllerState returns state without expired cooldowns or observations.
 func PruneControllerState(state ControllerState, now time.Time, cooldown, window time.Duration) ControllerState {
 	pruned := EmptyState()
 	for uid, timestamp := range state.Cooldowns {
@@ -264,7 +270,7 @@ func PruneState(state map[string]time.Time, now time.Time, cooldown time.Duratio
 	return fresh
 }
 
-// FormatState preserves the earlier flat cooldown format for migration tests.
+// FormatState encodes cooldowns in the earlier flat format for migration compatibility.
 func FormatState(state map[string]time.Time) map[string]string {
 	data := make(map[string]string, len(state))
 	for uid, t := range state {

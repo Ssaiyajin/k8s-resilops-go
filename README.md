@@ -245,8 +245,6 @@ kubectl kustomize .
 
 The race detector requires CGO and a C compiler on Windows; the GitHub Actions Linux runner executes this command. Unit tests cover policy decisions, rolling restart observations and expiry, ConfigMap migration and update behavior, Deployment ownership validation, dry-run, cooldown, and state restoration. The GitHub Actions Kind workflow exercises recovery, cooldown persistence, Prometheus scraping, and Grafana dashboard provisioning.
 
-## Author ✨
+## Maintainer
 
-[](https://github.com/Ssaiyajin/careerops/tree/dev#author-)
-
-**Nihar Sawant** – DevOps & Software Engineer, interested in **automation, cloud, and machine learning**.
+[Nihar Sawant on GitHub](https://github.com/Ssaiyajin)
