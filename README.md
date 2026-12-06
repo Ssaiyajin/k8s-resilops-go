@@ -1,5 +1,9 @@
 # ResilOps for Kubernetes (Go)
 
+[![CI status for dev](https://github.com/Ssaiyajin/k8s-resilops-go/actions/workflows/pipeline.yml/badge.svg?branch=dev)](https://github.com/Ssaiyajin/k8s-resilops-go/actions/workflows/pipeline.yml)
+
+CI runs on pushes to `main` and `dev`, and on pull requests to `main`. The badge shows the latest workflow status for `dev`.
+
 ResilOps is a Kubernetes controller that observes opted-in workloads, reports persistent image and configuration failures, and triggers a normal Deployment rollout after repeated crash-loop restarts. It does not delete individual pods.
 
 ## Architecture
@@ -131,7 +135,7 @@ Prometheus data and Grafana's local database use `emptyDir` volumes and are lost
 - The local password helper targets the named Kind context by default, validates Kubernetes object names before generating a Secret manifest, and rejects passwords shorter than 12 characters.
 - CI runs `govulncheck`, Go tests and vet, and Trivy scans for the controller, Prometheus, and custom minimal Grafana image.
 
-These controls reduce common deployment risks but are not a substitute for reviewing the manifests against the security requirements of a specific cluster.
+For production, review these manifests against your cluster's security policies, storage requirements, and network setup.
 
 ## Run locally with kind
 
@@ -240,3 +244,9 @@ kubectl kustomize .
 ```
 
 The race detector requires CGO and a C compiler on Windows; the GitHub Actions Linux runner executes this command. Unit tests cover policy decisions, rolling restart observations and expiry, ConfigMap migration and update behavior, Deployment ownership validation, dry-run, cooldown, and state restoration. The GitHub Actions Kind workflow exercises recovery, cooldown persistence, Prometheus scraping, and Grafana dashboard provisioning.
+
+## Author ✨
+
+[](https://github.com/Ssaiyajin/careerops/tree/dev#author-)
+
+**Nihar Sawant** – DevOps & Software Engineer, interested in **automation, cloud, and machine learning**.
