@@ -81,25 +81,27 @@ Metrics are exposed on port `8000` at `/metrics`. Liveness and readiness are exp
 | `resilops_pods_stuck_reported_total{reason}` | counter | Pods reported with an image or configuration failure. |
 | `resilops_cooldown_owners` | gauge | Deployment cooldowns currently active. |
 
-![ResilOps Grafana dashboard preview](assets/grafana-dashboard-preview.svg)
+![ResilOps Grafana dashboard](dashboards/grafana-dashboard-screenshot.png)
 
-*Static preview; values and chart lines are illustrative. The deployed dashboard displays live Prometheus data.*
+*Captured from a local Grafana deployment; metric values reflect the time of capture.*
 
 The dashboard source is [grafana-dashboard.json](dashboards/grafana-dashboard.json). The root Kustomize configuration generates a ConfigMap from this file, so edits to the dashboard are reflected on the next deployment.
 
 ## Install
 
-The supplied Kustomize configuration deploys the controller, Prometheus, and Grafana. The Grafana image is built from pinned upstream Grafana source, updates the OpenFGA dependency, applies a compatibility patch for OpenFGA's logger interface, and uses the upstream Ubuntu slim image without bundled datasource plugins; the dashboard only requires Grafana's built-in Prometheus datasource. Grafana's admin password must be created separately; no default credential is stored in this repository.
+The supplied Kustomize configuration deploys the controller, Prometheus, and Grafana. The Grafana image is built from pinned upstream Grafana source, updates the OpenFGA dependency, applies a compatibility patch for OpenFGA's logger interface, and uses the upstream Ubuntu slim image without bundled datasource plugins; the dashboard only requires Grafana's built-in Prometheus datasource. The Grafana admin username is `resilops-admin`.
 
 Build the Grafana image locally with `docker build -f Dockerfile.grafana -t resilops-grafana:local .`. CI scans this image and publishes it to `ghcr.io/ssaiyajin/k8s-resilops-go-grafana` on pushes to `main`.
 
-```sh
+Create the namespace and set a password interactively in PowerShell before deploying:
+
+```powershell
 kubectl apply -f deploy/00-namespace.yaml
-kubectl -n resilops-monitoring create secret generic grafana-admin \
-  --from-literal=password="$(openssl rand -hex 32)" \
-  --dry-run=client -o yaml | kubectl apply -f -
+.\scripts\set-grafana-admin-password.ps1
 kubectl apply -k .
 ```
+
+The prompt hides the password as you type. The helper stores it in the `grafana-admin` Kubernetes Secret and restarts Grafana if it is already deployed. Kubernetes Secrets are base64-encoded, not encrypted by default; configure encryption at rest and restrict Secret access in production.
 
 Grafana and Prometheus are internal `ClusterIP` services. Access Grafana locally with:
 
@@ -107,7 +109,7 @@ Grafana and Prometheus are internal `ClusterIP` services. Access Grafana locally
 kubectl -n resilops-monitoring port-forward service/grafana 3000:3000
 ```
 
-Sign in as `resilops-admin`. Retrieve the generated password from the Kubernetes Secret using an appropriately authorized account; Kubernetes Secrets are base64-encoded, not encrypted by default. Configure encryption at rest and restrict Secret access in production.
+Sign in as `resilops-admin` with the password you entered in PowerShell.
 
 To enable recovery after reviewing the policy and permissions:
 
@@ -131,21 +133,23 @@ These controls reduce common deployment risks but are not a substitute for revie
 
 ## Run locally with kind
 
-You need Docker, [kind](https://kind.sigs.k8s.io/), kubectl, and OpenSSL.
+You need Docker, [kind](https://kind.sigs.k8s.io/), kubectl, and PowerShell.
 
-```sh
+```powershell
 kind create cluster --name resilops
 docker build -t resilops:dev .
+docker build -f Dockerfile.grafana -t resilops-grafana:local .
 kind load docker-image resilops:dev --name resilops
+kind load docker-image resilops-grafana:local --name resilops
 kubectl apply -f deploy/00-namespace.yaml
-kubectl -n resilops-monitoring create secret generic grafana-admin \
-  --from-literal=password="$(openssl rand -hex 32)" \
-  --dry-run=client -o yaml | kubectl apply -f -
+.\scripts\set-grafana-admin-password.ps1
 kubectl apply -k .
 kubectl -n resilops-system set image deployment/resilops controller=resilops:dev
-kubectl -n resilops-system patch deployment resilops --type=json \
+kubectl -n resilops-system patch deployment resilops --type=json `
   -p='[{"op":"replace","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
+kubectl -n resilops-monitoring set image deployment/grafana grafana=resilops-grafana:local
 kubectl -n resilops-system rollout status deployment/resilops
+kubectl -n resilops-monitoring rollout status deployment/grafana
 ```
 
 To test recovery:
