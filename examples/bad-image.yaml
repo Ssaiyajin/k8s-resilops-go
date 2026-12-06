@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: badimage
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: badimage
+  template:
+    metadata:
+      labels:
+        app: badimage
+      annotations:
+        resilops.io/enabled: "true"
+    spec:
+      containers:
+        - name: app
+          image: registry.invalid/resilops/missing:latest

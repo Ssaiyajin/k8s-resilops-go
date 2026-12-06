@@ -9,21 +9,28 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// podWith builds a pod in the default namespace with one owner and one
-// container. An empty reason means the container is running.
-func podWith(reason string, restarts int32) *corev1.Pod {
+func boolPtr(value bool) *bool { return &value }
+
+func podWith(reason string) *corev1.Pod {
 	state := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
 	if reason != "" {
 		state = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}
 	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       "default",
-			OwnerReferences: []metav1.OwnerReference{{UID: types.UID("owner-1")}},
+			Namespace:   "default",
+			Annotations: map[string]string{OptInAnnotation: "true"},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "ReplicaSet",
+				Name:       "app-rs",
+				UID:        types.UID("rs-1"),
+				Controller: boolPtr(true),
+			}},
 		},
 		Status: corev1.PodStatus{
 			ContainerStatuses: []corev1.ContainerStatus{
-				{Name: "app", RestartCount: restarts, State: state},
+				{Name: "app", RestartCount: 9, State: state},
 			},
 		},
 	}
@@ -32,89 +39,103 @@ func podWith(reason string, restarts int32) *corev1.Pod {
 func TestDecide(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	cfg := DefaultConfig()
-
 	tests := []struct {
-		name     string
-		reason   string
-		restarts int32
-		modify   func(*corev1.Pod)
-		last     map[string]time.Time
-		want     Action
+		name   string
+		reason string
+		modify func(*corev1.Pod)
+		recent map[string]int
+		want   Action
 	}{
 		{
-			name:     "crash loop with enough restarts is deleted",
-			reason:   "CrashLoopBackOff",
-			restarts: 4,
-			want:     ActionDelete,
+			name:   "observed threshold triggers rollout",
+			reason: "CrashLoopBackOff",
+			recent: map[string]int{"app": 5},
+			want:   ActionRestart,
 		},
 		{
-			name:     "crash loop below the threshold is ignored",
-			reason:   "CrashLoopBackOff",
-			restarts: 2,
-			want:     ActionIgnore,
+			name:   "below observed threshold is ignored",
+			reason: "CrashLoopBackOff",
+			recent: map[string]int{"app": 4},
+			want:   ActionIgnore,
+		},
+		{
+			name:   "cumulative restart count is not used",
+			reason: "CrashLoopBackOff",
+			recent: map[string]int{"app": 0},
+			want:   ActionIgnore,
 		},
 		{
 			name:   "running pod is ignored",
 			reason: "",
+			recent: map[string]int{"app": 5},
 			want:   ActionIgnore,
 		},
 		{
-			name:     "ignored namespace is ignored",
-			reason:   "CrashLoopBackOff",
-			restarts: 10,
-			modify:   func(p *corev1.Pod) { p.Namespace = "kube-system" },
-			want:     ActionIgnore,
+			name:   "ignored namespace is ignored",
+			reason: "CrashLoopBackOff",
+			modify: func(p *corev1.Pod) { p.Namespace = "kube-system" },
+			recent: map[string]int{"app": 5},
+			want:   ActionIgnore,
 		},
 		{
-			name:     "terminating pod is ignored",
-			reason:   "CrashLoopBackOff",
-			restarts: 10,
+			name:   "namespace outside configured targets is ignored",
+			reason: "CrashLoopBackOff",
+			modify: func(p *corev1.Pod) { p.Namespace = "other" },
+			recent: map[string]int{"app": 5},
+			want:   ActionIgnore,
+		},
+		{
+			name:   "pod without opt in is ignored",
+			reason: "CrashLoopBackOff",
+			modify: func(p *corev1.Pod) { p.Annotations = nil },
+			recent: map[string]int{"app": 5},
+			want:   ActionIgnore,
+		},
+		{
+			name:   "terminating pod is ignored",
+			reason: "CrashLoopBackOff",
 			modify: func(p *corev1.Pod) {
 				p.DeletionTimestamp = &metav1.Time{Time: now}
 			},
-			want: ActionIgnore,
+			recent: map[string]int{"app": 5},
+			want:   ActionIgnore,
 		},
 		{
-			name:     "pod without an owner is skipped",
-			reason:   "CrashLoopBackOff",
-			restarts: 5,
-			modify:   func(p *corev1.Pod) { p.OwnerReferences = nil },
-			want:     ActionSkip,
-		},
-		{
-			name:     "owner in cooldown is skipped",
-			reason:   "CrashLoopBackOff",
-			restarts: 5,
-			last:     map[string]time.Time{"owner-1": now.Add(-1 * time.Minute)},
-			want:     ActionSkip,
-		},
-		{
-			name:     "expired cooldown allows a delete",
-			reason:   "CrashLoopBackOff",
-			restarts: 5,
-			last:     map[string]time.Time{"owner-1": now.Add(-10 * time.Minute)},
-			want:     ActionDelete,
-		},
-		{
-			name:   "bad image is reported",
-			reason: "ImagePullBackOff",
-			want:   ActionReport,
-		},
-		{
-			name:   "bad image without an owner is still reported",
-			reason: "ErrImagePull",
+			name:   "pod without ReplicaSet owner is skipped",
+			reason: "CrashLoopBackOff",
 			modify: func(p *corev1.Pod) { p.OwnerReferences = nil },
+			recent: map[string]int{"app": 5},
+			want:   ActionSkip,
+		},
+		{
+			name:   "non-controller ReplicaSet owner is skipped",
+			reason: "CrashLoopBackOff",
+			modify: func(p *corev1.Pod) { p.OwnerReferences[0].Controller = boolPtr(false) },
+			recent: map[string]int{"app": 5},
+			want:   ActionSkip,
+		},
+		{
+			name:   "non ReplicaSet owner is skipped",
+			reason: "CrashLoopBackOff",
+			modify: func(p *corev1.Pod) { p.OwnerReferences[0].Kind = "StatefulSet" },
+			recent: map[string]int{"app": 5},
+			want:   ActionSkip,
+		},
+		{
+			name:   "image failure is reported before restart logic",
+			reason: "ImagePullBackOff",
+			recent: map[string]int{"app": 5},
 			want:   ActionReport,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			pod := podWith(tc.reason, tc.restarts)
+			pod := podWith(tc.reason)
 			if tc.modify != nil {
 				tc.modify(pod)
 			}
-			got := Decide(pod, cfg, tc.last, now)
+			got := Decide(pod, cfg, tc.recent)
 			if got.Action != tc.want {
 				t.Errorf("got %q, want %q (reason: %q)", got.Action, tc.want, got.Reason)
 			}
@@ -122,12 +143,20 @@ func TestDecide(t *testing.T) {
 	}
 }
 
-func TestDecideDeleteCarriesContainerAndRestarts(t *testing.T) {
-	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	got := Decide(podWith("CrashLoopBackOff", 7), DefaultConfig(), nil, now)
-
-	if got.Container != "app" || got.Restarts != 7 {
-		t.Errorf("got container %q with %d restarts, want app with 7", got.Container, got.Restarts)
+func TestDecideFindsFirstQualifyingContainer(t *testing.T) {
+	pod := podWith("CrashLoopBackOff")
+	pod.Status.ContainerStatuses = append(
+		[]corev1.ContainerStatus{{
+			Name: "sidecar",
+			State: corev1.ContainerState{
+				Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"},
+			},
+		}},
+		pod.Status.ContainerStatuses...,
+	)
+	got := Decide(pod, DefaultConfig(), map[string]int{"sidecar": 2, "app": 5})
+	if got.Action != ActionRestart || got.Container != "app" || got.Restarts != 5 {
+		t.Errorf("got %+v, want restart for app at 5 observed restarts", got)
 	}
 }
 

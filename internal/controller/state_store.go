@@ -13,45 +13,60 @@ import (
 	"github.com/Ssaiyajin/k8s-resilops-go/internal/resilops"
 )
 
-// StateStore keeps the cooldown map somewhere that survives a restart.
+// StateStore keeps recovery state somewhere that survives a restart.
 type StateStore interface {
-	Load(ctx context.Context, now time.Time) (map[string]time.Time, error)
-	Save(ctx context.Context, state map[string]time.Time) error
+	// Load returns persisted state with expired entries removed.
+	Load(ctx context.Context, now time.Time) (resilops.ControllerState, error)
+	// Save persists the current controller state.
+	Save(ctx context.Context, state resilops.ControllerState) error
 }
 
-// ConfigMapStore keeps the cooldown map in one ConfigMap.
+// ConfigMapStore keeps cooldowns and restart observations in one ConfigMap.
 type ConfigMapStore struct {
-	Reader    client.Reader // should read straight from the API server, not a cache
-	Writer    client.Writer
-	Namespace string
-	Name      string
-	Cooldown  time.Duration
+	Reader        client.Reader // Must read directly from the API server, not a cache.
+	Writer        client.Writer
+	Namespace     string
+	Name          string
+	Cooldown      time.Duration
+	RestartWindow time.Duration
 }
 
-// Load returns the saved entries whose cooldown is still running. A missing
-// ConfigMap is not an error, it just means nothing was saved yet.
-func (s *ConfigMapStore) Load(ctx context.Context, now time.Time) (map[string]time.Time, error) {
+// Load returns saved cooldowns and restart observations that are still valid.
+func (s *ConfigMapStore) Load(ctx context.Context, now time.Time) (resilops.ControllerState, error) {
 	var cm corev1.ConfigMap
 	key := types.NamespacedName{Namespace: s.Namespace, Name: s.Name}
 	if err := s.Reader.Get(ctx, key, &cm); err != nil {
 		if apierrors.IsNotFound(err) {
-			return map[string]time.Time{}, nil
+			return resilops.EmptyState(), nil
 		}
-		return nil, err
+		return resilops.ControllerState{}, err
 	}
-	return resilops.PruneState(resilops.ParseState(cm.Data), now, s.Cooldown), nil
+	state, err := resilops.ParseControllerState(cm.Data)
+	if err != nil {
+		return resilops.ControllerState{}, err
+	}
+	return resilops.PruneControllerState(state, now, s.Cooldown, s.RestartWindow), nil
 }
 
-// Save replaces the ConfigMap's contents, and creates the ConfigMap if it
-// does not exist yet.
-func (s *ConfigMapStore) Save(ctx context.Context, state map[string]time.Time) error {
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace},
-		Data:       resilops.FormatState(state),
+// Save writes state with the current resource version, creating the ConfigMap
+// when it has not been created yet.
+func (s *ConfigMapStore) Save(ctx context.Context, state resilops.ControllerState) error {
+	data, err := resilops.FormatControllerState(state)
+	if err != nil {
+		return err
 	}
-	err := s.Writer.Update(ctx, cm)
-	if apierrors.IsNotFound(err) {
+	key := types.NamespacedName{Namespace: s.Namespace, Name: s.Name}
+	cm := &corev1.ConfigMap{}
+	if err := s.Reader.Get(ctx, key, cm); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		cm = &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: s.Name, Namespace: s.Namespace},
+			Data:       data,
+		}
 		return s.Writer.Create(ctx, cm)
 	}
-	return err
+	cm.Data = data
+	return s.Writer.Update(ctx, cm)
 }

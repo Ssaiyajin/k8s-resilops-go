@@ -1,0 +1,24 @@
+FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS build
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git make \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+RUN git clone --depth 1 --branch v13.3.2 https://github.com/grafana/grafana.git . \
+    && test "$(git rev-parse HEAD)" = "b8e90ef2a99c8629339e7233a7a813456d87c075"
+
+COPY patches/grafana-openfga-logger.patch /tmp/grafana-openfga-logger.patch
+
+RUN sed -i 's/\r$//' /tmp/grafana-openfga-logger.patch \
+    && git apply /tmp/grafana-openfga-logger.patch \
+    && go mod edit -require=github.com/openfga/openfga@v1.23.0 \
+    && go mod tidy \
+    && make build-go GO_BUILD_TAGS=oss WIRE_TAGS=oss \
+    && test -x bin/grafana
+
+FROM grafana/grafana:13.3.2-ubuntu-slim@sha256:67fa53f5a5b4a074bd94b1ce019e639aead593954f9c2f16f9840727fc6cbfe6
+
+LABEL org.opencontainers.image.source="https://github.com/Ssaiyajin/k8s-resilops-go"
+
+COPY --from=build /src/bin/grafana /usr/share/grafana/bin/grafana

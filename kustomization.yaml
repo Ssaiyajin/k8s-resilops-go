@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deploy/00-namespace.yaml
+  - deploy/10-rbac.yaml
+  - deploy/20-deployment.yaml
+  - deploy/30-metrics-service.yaml
+  - deploy/40-monitoring.yaml
+configMapGenerator:
+  - name: grafana-dashboards
+    namespace: resilops-monitoring
+    files:
+      - resilops.json=dashboards/grafana-dashboard.json
