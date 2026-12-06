@@ -12,9 +12,12 @@ import (
 
 const StateKey = "state.json"
 
+const persistedTimestampTolerance = time.Millisecond
+
 type RestartObservation struct {
-	Count      int32
-	Timestamps []time.Time
+	Count        int32
+	Timestamps   []time.Time
+	LastObserved time.Time
 }
 
 type ControllerState struct {
@@ -22,12 +25,15 @@ type ControllerState struct {
 	RestartObservations map[string]RestartObservation
 }
 
+type serializedRestartObservation struct {
+	Count        int32     `json:"count"`
+	Timestamps   []float64 `json:"timestamps"`
+	LastObserved float64   `json:"last_observed,omitempty"`
+}
+
 type serializedState struct {
-	Cooldowns           map[string]float64 `json:"cooldowns"`
-	RestartObservations map[string]struct {
-		Count      int32     `json:"count"`
-		Timestamps []float64 `json:"timestamps"`
-	} `json:"restart_observations"`
+	Cooldowns           map[string]float64                      `json:"cooldowns"`
+	RestartObservations map[string]serializedRestartObservation `json:"restart_observations"`
 }
 
 func EmptyState() ControllerState {
@@ -52,19 +58,30 @@ func ParseControllerState(data map[string]string) (ControllerState, error) {
 		return ControllerState{}, fmt.Errorf("decode persisted controller state: %w", err)
 	}
 	for uid, timestamp := range saved.Cooldowns {
-		if t, ok := timeFromSeconds(timestamp); ok {
-			state.Cooldowns[uid] = t
+		t, ok := timeFromSeconds(timestamp)
+		if !ok {
+			return ControllerState{}, fmt.Errorf("decode persisted cooldown for %q: invalid timestamp", uid)
 		}
+		state.Cooldowns[uid] = t
 	}
 	for key, record := range saved.RestartObservations {
 		if record.Count < 0 {
-			continue
+			return ControllerState{}, fmt.Errorf("decode persisted restart observation for %q: negative restart count", key)
 		}
 		observation := RestartObservation{Count: record.Count}
-		for _, timestamp := range record.Timestamps {
-			if t, ok := timeFromSeconds(timestamp); ok {
-				observation.Timestamps = append(observation.Timestamps, t)
+		if record.LastObserved != 0 {
+			t, ok := timeFromSeconds(record.LastObserved)
+			if !ok {
+				return ControllerState{}, fmt.Errorf("decode persisted restart observation for %q: invalid last-observed timestamp", key)
 			}
+			observation.LastObserved = t
+		}
+		for _, timestamp := range record.Timestamps {
+			t, ok := timeFromSeconds(timestamp)
+			if !ok {
+				return ControllerState{}, fmt.Errorf("decode persisted restart observation for %q: invalid restart timestamp", key)
+			}
+			observation.Timestamps = append(observation.Timestamps, t)
 		}
 		state.RestartObservations[key] = observation
 	}
@@ -73,11 +90,8 @@ func ParseControllerState(data map[string]string) (ControllerState, error) {
 
 func FormatControllerState(state ControllerState) (map[string]string, error) {
 	saved := serializedState{
-		Cooldowns: make(map[string]float64, len(state.Cooldowns)),
-		RestartObservations: make(map[string]struct {
-			Count      int32     `json:"count"`
-			Timestamps []float64 `json:"timestamps"`
-		}, len(state.RestartObservations)),
+		Cooldowns:           make(map[string]float64, len(state.Cooldowns)),
+		RestartObservations: make(map[string]serializedRestartObservation, len(state.RestartObservations)),
 	}
 	for uid, timestamp := range state.Cooldowns {
 		saved.Cooldowns[uid] = seconds(timestamp)
@@ -87,10 +101,15 @@ func FormatControllerState(state ControllerState) (map[string]string, error) {
 		for _, timestamp := range record.Timestamps {
 			timestamps = append(timestamps, seconds(timestamp))
 		}
-		saved.RestartObservations[key] = struct {
-			Count      int32     `json:"count"`
-			Timestamps []float64 `json:"timestamps"`
-		}{Count: record.Count, Timestamps: timestamps}
+		lastObserved := float64(0)
+		if !record.LastObserved.IsZero() {
+			lastObserved = seconds(record.LastObserved)
+		}
+		saved.RestartObservations[key] = serializedRestartObservation{
+			Count:        record.Count,
+			Timestamps:   timestamps,
+			LastObserved: lastObserved,
+		}
 	}
 	raw, err := json.Marshal(saved)
 	if err != nil {
@@ -102,13 +121,25 @@ func FormatControllerState(state ControllerState) (map[string]string, error) {
 func PruneControllerState(state ControllerState, now time.Time, cooldown, window time.Duration) ControllerState {
 	pruned := EmptyState()
 	for uid, timestamp := range state.Cooldowns {
-		if now.Sub(timestamp) < cooldown {
+		age := now.Sub(timestamp)
+		if age >= -persistedTimestampTolerance && age < cooldown {
 			pruned.Cooldowns[uid] = timestamp
 		}
 	}
 	cutoff := now.Add(-window)
 	for key, record := range state.RestartObservations {
-		record.Timestamps = pruneTimestamps(record.Timestamps, cutoff)
+		if record.LastObserved.IsZero() {
+			for _, timestamp := range record.Timestamps {
+				if timestamp.After(record.LastObserved) {
+					record.LastObserved = timestamp
+				}
+			}
+		}
+		if record.LastObserved.IsZero() || record.LastObserved.After(now.Add(persistedTimestampTolerance)) ||
+			now.Sub(record.LastObserved) >= window {
+			continue
+		}
+		record.Timestamps = pruneTimestamps(record.Timestamps, cutoff, now)
 		pruned.RestartObservations[key] = record
 	}
 	return pruned
@@ -129,19 +160,27 @@ func ObserveRestarts(state *ControllerState, podKey string, statuses []corev1.Co
 	for _, status := range statuses {
 		key := podKey + "." + status.Name
 		record, exists := state.RestartObservations[key]
-		if !exists {
-			state.RestartObservations[key] = RestartObservation{Count: status.RestartCount}
+		if !exists || record.LastObserved.IsZero() ||
+			record.LastObserved.After(now.Add(persistedTimestampTolerance)) ||
+			now.Sub(record.LastObserved) >= window {
+			state.RestartObservations[key] = RestartObservation{
+				Count:        status.RestartCount,
+				LastObserved: now,
+			}
 			changed = true
+			recent[status.Name] = 0
 			continue
 		}
 		switch {
 		case status.RestartCount < record.Count:
 			record.Count = status.RestartCount
 			record.Timestamps = nil
+			record.LastObserved = now
 			changed = true
 		case status.RestartCount > record.Count:
 			delta := int64(status.RestartCount) - int64(record.Count)
 			record.Count = status.RestartCount
+			record.LastObserved = now
 			capCount := int64(threshold) + 1
 			if delta > capCount {
 				delta = capCount
@@ -152,7 +191,7 @@ func ObserveRestarts(state *ControllerState, podKey string, statuses []corev1.Co
 			changed = true
 		}
 		oldLength := len(record.Timestamps)
-		record.Timestamps = pruneTimestamps(record.Timestamps, cutoff)
+		record.Timestamps = pruneTimestamps(record.Timestamps, cutoff, now)
 		if len(record.Timestamps) != oldLength {
 			changed = true
 		}
@@ -166,10 +205,10 @@ func ObserveRestarts(state *ControllerState, podKey string, statuses []corev1.Co
 	return recent, changed
 }
 
-func pruneTimestamps(timestamps []time.Time, cutoff time.Time) []time.Time {
+func pruneTimestamps(timestamps []time.Time, cutoff, now time.Time) []time.Time {
 	fresh := make([]time.Time, 0, len(timestamps))
 	for _, timestamp := range timestamps {
-		if timestamp.After(cutoff) {
+		if timestamp.After(cutoff) && !timestamp.After(now.Add(persistedTimestampTolerance)) {
 			fresh = append(fresh, timestamp)
 		}
 	}
@@ -177,6 +216,9 @@ func pruneTimestamps(timestamps []time.Time, cutoff time.Time) []time.Time {
 }
 
 func seconds(timestamp time.Time) float64 {
+	if timestamp.IsZero() {
+		return 0
+	}
 	return float64(timestamp.Unix()) + float64(timestamp.Nanosecond())/1e9
 }
 
@@ -214,7 +256,8 @@ func ParseState(data map[string]string) map[string]time.Time {
 func PruneState(state map[string]time.Time, now time.Time, cooldown time.Duration) map[string]time.Time {
 	fresh := make(map[string]time.Time, len(state))
 	for uid, t := range state {
-		if now.Sub(t) < cooldown {
+		age := now.Sub(t)
+		if age >= -persistedTimestampTolerance && age < cooldown {
 			fresh[uid] = t
 		}
 	}

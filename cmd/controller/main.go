@@ -24,6 +24,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "invalid configuration:", err)
 		os.Exit(1)
 	}
+	dryRun, err := resilops.DryRunFromEnv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "invalid configuration:", err)
+		os.Exit(1)
+	}
 
 	metricsPort := os.Getenv("RESILOPS_METRICS_PORT")
 	if metricsPort == "" {
@@ -60,7 +65,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	reconciler := controller.NewPodReconciler(mgr.GetClient(), cfg, resilops.DryRunFromEnv())
+	reconciler := controller.NewPodReconciler(mgr.GetClient(), cfg, dryRun)
 	reconciler.Reader = mgr.GetAPIReader()
 	reconciler.Recorder = mgr.GetEventRecorderFor("resilops-controller")
 	// State and owner lookups use the API reader to avoid opening extra caches.

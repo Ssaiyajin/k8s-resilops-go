@@ -103,7 +103,7 @@ func ControllerOwner(pod *corev1.Pod) *metav1.OwnerReference {
 			return &pod.OwnerReferences[i]
 		}
 	}
-	return &pod.OwnerReferences[0]
+	return nil
 }
 
 // IsOptedIn reports whether the workload explicitly enables recovery.

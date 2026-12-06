@@ -108,6 +108,13 @@ func TestDecide(t *testing.T) {
 			want:   ActionSkip,
 		},
 		{
+			name:   "non-controller ReplicaSet owner is skipped",
+			reason: "CrashLoopBackOff",
+			modify: func(p *corev1.Pod) { p.OwnerReferences[0].Controller = boolPtr(false) },
+			recent: map[string]int{"app": 5},
+			want:   ActionSkip,
+		},
+		{
 			name:   "non ReplicaSet owner is skipped",
 			reason: "CrashLoopBackOff",
 			modify: func(p *corev1.Pod) { p.OwnerReferences[0].Kind = "StatefulSet" },

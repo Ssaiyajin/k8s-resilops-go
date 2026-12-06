@@ -30,7 +30,7 @@ type PodReconciler struct {
 	mu       sync.Mutex
 	loaded   bool
 	state    resilops.ControllerState
-	reported map[string]bool
+	reported map[string]string
 }
 
 func NewPodReconciler(c client.Client, cfg resilops.Config, dryRun bool) *PodReconciler {
@@ -44,7 +44,7 @@ func NewPodReconciler(c client.Client, cfg resilops.Config, dryRun bool) *PodRec
 		Config:   cfg,
 		DryRun:   dryRun,
 		state:    resilops.EmptyState(),
-		reported: map[string]bool{},
+		reported: map[string]string{},
 	}
 }
 
@@ -124,13 +124,11 @@ func (r *PodReconciler) isInScope(pod *corev1.Pod) bool {
 
 func (r *PodReconciler) recordStuck(ctx context.Context, pod *corev1.Pod, decision resilops.Decision) {
 	ruleEvaluations.WithLabelValues("report").Inc()
-	key := string(pod.UID)
-	if key == "" {
-		key = pod.Namespace + "/" + pod.Name
-	}
+	key := client.ObjectKeyFromObject(pod).String()
+	uid := string(pod.UID)
 	r.mu.Lock()
-	alreadyReported := r.reported[key]
-	r.reported[key] = true
+	alreadyReported := r.reported[key] == uid
+	r.reported[key] = uid
 	r.mu.Unlock()
 	if alreadyReported {
 		return
@@ -201,16 +199,20 @@ func controllerOwnerReference(references []metav1.OwnerReference) *metav1.OwnerR
 			return &references[i]
 		}
 	}
-	return &references[0]
+	return nil
 }
 
 func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	var pod corev1.Pod
 	if err := r.Get(ctx, req.NamespacedName, &pod); err != nil {
+		if apierrors.IsNotFound(err) {
+			r.clearReported(req.NamespacedName.String())
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !r.isInScope(&pod) {
+		r.clearReported(req.NamespacedName.String())
 		ruleEvaluations.WithLabelValues("ignore").Inc()
 		return ctrl.Result{}, nil
 	}
@@ -238,6 +240,9 @@ func (r *PodReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 
 	decision := resilops.Decide(&pod, r.Config, recentRestarts)
+	if decision.Action != resilops.ActionReport {
+		r.clearReported(req.NamespacedName.String())
+	}
 	switch decision.Action {
 	case resilops.ActionIgnore:
 		ruleEvaluations.WithLabelValues("ignore").Inc()
@@ -265,6 +270,7 @@ func (r *PodReconciler) restartDeployment(ctx context.Context, pod *corev1.Pod, 
 		log.Error(err, "could not resolve owning Deployment", "pod", client.ObjectKeyFromObject(pod))
 		return ctrl.Result{}, err
 	}
+
 	if deployment == nil {
 		ruleEvaluations.WithLabelValues("skip").Inc()
 		log.Info("opted-in pod has no current opted-in Deployment owner", "pod", client.ObjectKeyFromObject(pod))
@@ -327,4 +333,10 @@ func (r *PodReconciler) restartDeployment(ctx context.Context, pod *corev1.Pod, 
 		r.Recorder.Event(pod, corev1.EventTypeWarning, "DeploymentRestarted", restartMessage)
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *PodReconciler) clearReported(key string) {
+	r.mu.Lock()
+	delete(r.reported, key)
+	r.mu.Unlock()
 }

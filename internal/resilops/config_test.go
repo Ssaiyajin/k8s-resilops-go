@@ -86,11 +86,28 @@ func TestConfigFromEnvRejectsBadNumber(t *testing.T) {
 
 func TestDryRunFromEnv(t *testing.T) {
 	clearEnv(t)
-	if DryRunFromEnv() {
+	dryRun, err := DryRunFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dryRun {
 		t.Error("dry run should be off by default")
 	}
 	t.Setenv("RESILOPS_DRY_RUN", "True")
-	if !DryRunFromEnv() {
+	dryRun, err = DryRunFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dryRun {
 		t.Error("dry run should be on")
+	}
+}
+
+func TestDryRunFromEnvRejectsInvalidValue(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("RESILOPS_DRY_RUN", "sometimes")
+
+	if _, err := DryRunFromEnv(); err == nil {
+		t.Fatal("expected invalid dry-run configuration to return an error")
 	}
 }

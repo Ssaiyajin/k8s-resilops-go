@@ -61,9 +61,18 @@ func parsePositiveSeconds(name, value string) (time.Duration, error) {
 	return time.Duration(seconds) * time.Second, nil
 }
 
-// DryRunFromEnv reports whether RESILOPS_DRY_RUN is set to "true".
-func DryRunFromEnv() bool {
-	return strings.EqualFold(os.Getenv("RESILOPS_DRY_RUN"), "true")
+// DryRunFromEnv parses RESILOPS_DRY_RUN without silently treating invalid
+// values as permission to perform recovery actions.
+func DryRunFromEnv() (bool, error) {
+	value, ok := os.LookupEnv("RESILOPS_DRY_RUN")
+	if !ok {
+		return false, nil
+	}
+	dryRun, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("RESILOPS_DRY_RUN: %w", err)
+	}
+	return dryRun, nil
 }
 
 func splitSet(s string) map[string]bool {

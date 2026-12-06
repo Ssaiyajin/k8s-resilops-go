@@ -31,7 +31,7 @@ A recovery action requires all of the following:
 
 The controller patches `resilops.io/restarted-at` on the Deployment's pod template. Kubernetes carries out the rollout using the Deployment's configured strategy. Image and configuration failures (`ImagePullBackOff`, `ErrImagePull`, `InvalidImageName`, and `CreateContainerConfigError`) produce a Warning Event and are not restarted.
 
-The first observed restart count for each pod/container is a baseline; only later increases count. Kubernetes does not retain timestamps for individual restarts, so the rolling observation window is best-effort if the controller misses an event. Restart observations and cooldowns are persisted in the `resilops-state` ConfigMap across controller restarts. A failed initial state read blocks recovery actions and is retried on a later pod event.
+The first observed restart count for each pod/container is a baseline; only later increases count. Kubernetes does not retain timestamps for individual restarts, so the rolling observation window is best-effort if the controller misses an event. Restart observations and cooldowns are persisted in the `resilops-state` ConfigMap across controller restarts. Restart observations expire after the configured window, keeping old pod records from accumulating indefinitely. A failed initial state read blocks recovery actions and is retried on a later pod event.
 
 The shipped controller Deployment enables dry-run. In dry-run mode, the controller logs a proposed rollout but does not patch the Deployment, record a cooldown, or emit a restart Event.
 
@@ -65,7 +65,7 @@ Configuration is supplied through environment variables:
 | `RESILOPS_METRICS_PORT` | `8000` | Prometheus metrics listener port. |
 | `RESILOPS_LEADER_ELECT` | `true` | Set to `false` only for isolated local development. |
 
-The deployment manifest overrides `RESILOPS_DRY_RUN` to `true`. Thresholds and durations must be positive integers, and at least one target namespace must be configured.
+The deployment manifest overrides `RESILOPS_DRY_RUN` to `true`. The controller exits on an invalid boolean value rather than silently treating a typo as permission to perform recovery actions. Thresholds and durations must be positive integers, and at least one target namespace must be configured.
 
 The included RBAC covers workloads in `default` and controller state in `resilops-system`. For each additional target namespace, create an equivalent `resilops-workloads` Role and RoleBinding in that namespace, bound to the `resilops` ServiceAccount in `resilops-system`. Grant only Pod `get/list/watch`, ReplicaSet `get`, Deployment `get/patch`, and Event `create/patch` permissions there. Do not replace these namespace-scoped grants with cluster-wide Deployment write access.
 
@@ -89,35 +89,36 @@ The dashboard source is [grafana-dashboard.json](dashboards/grafana-dashboard.js
 
 ## Install
 
-The supplied Kustomize configuration deploys the controller, Prometheus, and Grafana. The Grafana image is built from pinned upstream Grafana source, updates the OpenFGA dependency, applies a compatibility patch for OpenFGA's logger interface, and uses the upstream Ubuntu slim image without bundled datasource plugins; the dashboard only requires Grafana's built-in Prometheus datasource. The Grafana admin username is `resilops-admin`.
+The supplied Kustomize configuration deploys the controller, Prometheus, and Grafana. The Grafana image is built from pinned upstream Grafana source, updates the OpenFGA dependency, applies a compatibility patch for OpenFGA's logger interface, and uses the upstream Ubuntu slim image; the dashboard only requires Grafana's built-in Prometheus datasource. The Grafana admin username is `resilops-admin`.
 
-Build the Grafana image locally with `docker build -f Dockerfile.grafana -t resilops-grafana:local .`. CI scans this image and publishes it to `ghcr.io/ssaiyajin/k8s-resilops-go-grafana` on pushes to `main`.
+For a local Kind installation, follow [Run locally with kind](#run-locally-with-kind). CI scans the custom Grafana image and publishes it to `ghcr.io/ssaiyajin/k8s-resilops-go-grafana` on pushes to `main`.
 
-Create the namespace and set a password interactively in PowerShell before deploying:
+### Grafana password and access
 
 ```powershell
 kubectl apply -f deploy/00-namespace.yaml
 .\scripts\set-grafana-admin-password.ps1
-kubectl apply -k .
 ```
 
-The prompt hides the password as you type. The helper stores it in the `grafana-admin` Kubernetes Secret and restarts Grafana if it is already deployed. Kubernetes Secrets are base64-encoded, not encrypted by default; configure encryption at rest and restrict Secret access in production.
+The helper defaults to the `kind-resilops` context, checks that the context and namespace exist, and prompts for a hidden password of at least 12 characters. Override the context explicitly when needed, for example `.\scripts\set-grafana-admin-password.ps1 -Context kind-dev`. It stores the password in the `grafana-admin` Secret and restarts Grafana if it is already deployed. Never pass the password on the command line or commit a Secret manifest containing it.
+
+Kubernetes Secrets are base64-encoded, not encrypted by default. Configure encryption at rest and restrict Secret access in production. The sample Grafana and Prometheus services are `ClusterIP` only; Grafana is not exposed through an Ingress or LoadBalancer.
 
 Grafana and Prometheus are internal `ClusterIP` services. Access Grafana locally with:
 
-```sh
+```powershell
 kubectl -n resilops-monitoring port-forward service/grafana 3000:3000
 ```
 
-Sign in as `resilops-admin` with the password you entered in PowerShell.
+Open `http://localhost:3000` and sign in as `resilops-admin` with the password entered in PowerShell. Press Ctrl+C in the terminal to stop port-forwarding.
 
-To enable recovery after reviewing the policy and permissions:
+The controller ships in dry-run mode. Only turn recovery on after verifying the opt-in annotations, namespace-scoped RBAC, restart threshold, and cooldown:
 
-```sh
+```powershell
 kubectl -n resilops-system set env deployment/resilops RESILOPS_DRY_RUN=false
 ```
 
-Prometheus data and Grafana state use `emptyDir` volumes and are lost when their pods are replaced. The manifests are intended as a self-contained starting point; production deployments should use durable storage, set an appropriate retention policy, and manage image updates and credentials through the cluster's release process.
+Prometheus data and Grafana's local database use `emptyDir` volumes and are lost when their pods are replaced. The provisioned dashboard and datasource are recreated from manifests. The sample manifests are a self-contained starting point; production deployments should use durable storage, set an appropriate retention policy, pin images by digest, and manage image updates and credentials through the cluster's release process.
 
 ## Security
 
@@ -127,6 +128,7 @@ Prometheus data and Grafana state use `emptyDir` volumes and are lost when their
 - NetworkPolicies restrict controller metrics ingress to Prometheus and Prometheus UI ingress to Grafana. Health probes remain reachable. NetworkPolicies require a CNI that enforces them.
 - Grafana requires a separately managed admin Secret, disables anonymous access and sign-up, and is not exposed through an Ingress or LoadBalancer. Do not expose it without TLS and an appropriate authentication layer.
 - Prometheus and Grafana base images are pinned by version and digest, and the Grafana source revision is pinned in `Dockerfile.grafana`. The sample manifests use published `latest` image tags for convenient installation; production releases should replace them with immutable image digests.
+- The local password helper targets the named Kind context by default, validates Kubernetes object names before generating a Secret manifest, and rejects passwords shorter than 12 characters.
 - CI runs `govulncheck`, Go tests and vet, and Trivy scans for the controller, Prometheus, and custom minimal Grafana image.
 
 These controls reduce common deployment risks but are not a substitute for reviewing the manifests against the security requirements of a specific cluster.
@@ -135,8 +137,11 @@ These controls reduce common deployment risks but are not a substitute for revie
 
 You need Docker, [kind](https://kind.sigs.k8s.io/), kubectl, and PowerShell.
 
+For a fresh cluster, create it once. If `resilops` already appears in `kind get clusters`, skip only the creation command below. If the controller and monitoring stack are already installed, use the update steps instead.
+
 ```powershell
 kind create cluster --name resilops
+kubectl config use-context kind-resilops
 docker build -t resilops:dev .
 docker build -f Dockerfile.grafana -t resilops-grafana:local .
 kind load docker-image resilops:dev --name resilops
@@ -144,17 +149,67 @@ kind load docker-image resilops-grafana:local --name resilops
 kubectl apply -f deploy/00-namespace.yaml
 .\scripts\set-grafana-admin-password.ps1
 kubectl apply -k .
+kubectl -n resilops-system patch deployment resilops --type=json -p='[{"op":"replace","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
 kubectl -n resilops-system set image deployment/resilops controller=resilops:dev
-kubectl -n resilops-system patch deployment resilops --type=json `
-  -p='[{"op":"replace","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
 kubectl -n resilops-monitoring set image deployment/grafana grafana=resilops-grafana:local
-kubectl -n resilops-system rollout status deployment/resilops
-kubectl -n resilops-monitoring rollout status deployment/grafana
+kubectl -n resilops-system rollout status deployment/resilops --timeout=180s
+kubectl -n resilops-monitoring rollout status deployment/grafana --timeout=180s
+kubectl -n resilops-monitoring rollout status deployment/prometheus --timeout=180s
 ```
+
+The commands assume the `kind-resilops` context is active. The local controller image is built and loaded into Kind so the cluster does not try to pull `resilops:dev` from a remote registry. Grafana's custom image build compiles Grafana from source and may take several minutes on the first run. The controller deployment defaults to dry-run; the image update commands above do not enable recovery.
+
+### Apply code and dashboard changes to an existing Kind cluster
+
+Rebuild and load only the image that changed. After a controller change:
+
+```powershell
+docker build -t resilops:dev .
+kind load docker-image resilops:dev --name resilops
+kubectl -n resilops-system patch deployment resilops --type=json -p='[{"op":"replace","path":"/spec/template/spec/containers/0/imagePullPolicy","value":"IfNotPresent"}]'
+kubectl -n resilops-system set image deployment/resilops controller=resilops:dev
+kubectl -n resilops-system rollout restart deployment/resilops
+kubectl -n resilops-system rollout status deployment/resilops --timeout=180s
+```
+
+After a Grafana image change, rebuild/load the custom image and restart Grafana. A dashboard JSON-only change does not require rebuilding Grafana; applying Kustomize generates a new dashboard ConfigMap and updates the Deployment:
+
+```powershell
+docker build -f Dockerfile.grafana -t resilops-grafana:local .
+kind load docker-image resilops-grafana:local --name resilops
+kubectl -n resilops-monitoring set image deployment/grafana grafana=resilops-grafana:local
+kubectl apply -k .
+kubectl -n resilops-monitoring rollout restart deployment/grafana
+kubectl -n resilops-monitoring rollout status deployment/grafana --timeout=180s
+```
+
+When only the dashboard JSON changes, run `kubectl apply -k .` and wait for the Grafana rollout. When only the admin password changes, run the password helper; it updates the Secret and restarts Grafana itself. Replacing Grafana loses its `emptyDir` database, but the dashboard is reprovisioned.
+
+### Troubleshoot a local rollout
+
+Check the selected context, node, pods, and logs before deleting anything:
+
+```powershell
+kubectl config current-context
+kubectl get nodes
+kubectl -n resilops-monitoring get pods -o wide
+kubectl -n resilops-monitoring describe deployment grafana
+kubectl -n resilops-monitoring logs deployment/grafana --tail=100
+```
+
+If `kubectl` reports API timeouts or a lost watch connection, first check `docker ps` and retry `kubectl get --raw=/readyz`. As a last resort on this local Kind cluster, restart the control-plane container, then wait for the node and API to recover. This interrupts all workloads in the local cluster:
+
+```powershell
+docker restart --timeout 30 resilops-control-plane
+kubectl wait --for=condition=Ready node/resilops-control-plane --timeout=180s
+kubectl get --raw=/readyz
+```
+
+Once the API is responsive, `kubectl rollout status` will show whether the Deployment has created a ready replacement. If an old pod remains stuck terminating after the new pod is ready, inspect its owner/ReplicaSet and delete only that specific old pod; the Deployment manages the replacement. Avoid force-deleting all Grafana pods.
 
 To test recovery:
 
-```sh
+```powershell
 kubectl -n resilops-system set env deployment/resilops RESILOPS_DRY_RUN=false
 kubectl apply -f examples/crasher.yaml
 kubectl apply -f examples/bad-image.yaml
@@ -165,9 +220,10 @@ kubectl get events -A --field-selector reason=PodStuck
 
 The crash-looping workload must first establish its baseline and then observe the configured number of additional restarts within the window. Verify a rollout by checking the Deployment's `resilops.io/restarted-at` pod-template annotation. To verify persistence, confirm `resilops-state` contains the Deployment cooldown, restart the controller, and confirm a second qualifying pod for the same Deployment does not trigger a rollout before cooldown expiry.
 
-On a dedicated local kind cluster, remove the examples and then delete the cluster:
+After testing, restore dry-run and remove the intentionally unhealthy examples. Delete the cluster only if it is dedicated to this test:
 
-```sh
+```powershell
+kubectl -n resilops-system set env deployment/resilops RESILOPS_DRY_RUN=true
 kubectl delete -f examples/crasher.yaml --ignore-not-found
 kubectl delete -f examples/bad-image.yaml --ignore-not-found
 kind delete cluster --name resilops
@@ -177,10 +233,10 @@ kind delete cluster --name resilops
 
 ```sh
 go test ./...
-go test -race ./...
+go test -race -cover ./...
 go vet ./...
-go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 kubectl kustomize .
 ```
 
-Unit tests cover policy decisions, rolling restart observations, ConfigMap migration and update behavior, Deployment ownership validation, dry-run, cooldown, and state restoration. The GitHub Actions kind workflow exercises recovery, cooldown persistence, Prometheus scraping, and Grafana dashboard provisioning.
+The race detector requires CGO and a C compiler on Windows; the GitHub Actions Linux runner executes this command. Unit tests cover policy decisions, rolling restart observations and expiry, ConfigMap migration and update behavior, Deployment ownership validation, dry-run, cooldown, and state restoration. The GitHub Actions Kind workflow exercises recovery, cooldown persistence, Prometheus scraping, and Grafana dashboard provisioning.

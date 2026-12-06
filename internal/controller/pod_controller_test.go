@@ -221,6 +221,25 @@ func TestStuckPodIsReportedOnceWithWarningEvent(t *testing.T) {
 	}
 }
 
+func TestReportedPodEntryIsRemovedAfterPodDeletion(t *testing.T) {
+	pod := crashingPod("stuck", "pod-stuck")
+	pod.Status.ContainerStatuses[0].State.Waiting.Reason = "ImagePullBackOff"
+	r := newReconciler(false, pod)
+	reconcile(t, r, "stuck")
+
+	if len(r.reported) != 1 {
+		t.Fatalf("expected one report-tracking entry, got %d", len(r.reported))
+	}
+	if err := r.Delete(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t, r, "stuck")
+
+	if len(r.reported) != 0 {
+		t.Errorf("deleted pod report tracking should be cleared, got %v", r.reported)
+	}
+}
+
 func TestCooldownStopsSecondDeploymentRollout(t *testing.T) {
 	first, second := crashingPod("a", "pod-a"), crashingPod("b", "pod-b")
 	r := newReconciler(false, first, second)
